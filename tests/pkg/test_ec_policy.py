@@ -156,12 +156,21 @@ def test_empty_bundle_allowed_when_flag_set():
         allow_empty_attestation_bundle=True,
     )
     result = check_policy(policy, [])
-    # Empty-bundle check is skipped, but the missing-required check
-    # still fails.  Caller decides whether to require zero violations
-    # or "no empty-bundle but missing-required is OK"; ec_policy is
-    # strict.  This documents the current behaviour.
+    # The dev policy's escape hatch: no evidence at all is accepted
+    # (proposal 066 step 3).  Before, the missing-required rule still
+    # fired, so the flag could never let an install through.
+    assert result.ok
+    assert result.violations == ()
+
+
+def test_allow_empty_still_checks_a_bundle_that_is_present():
+    policy = EnterpriseContractPolicy(
+        required_attestations=[{"kind": "build_provenance"}, {"kind": "eval_pass"}],
+        allow_empty_attestation_bundle=True,
+    )
+    result = check_policy(policy, [_att("build_provenance")])
     assert not result.ok
-    assert all("empty" not in v for v in result.violations)
+    assert "missing required attestation: eval_pass" in result.violations
 
 
 # ---------------------------------------------------------------------------

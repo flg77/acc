@@ -186,6 +186,127 @@ async def _finish_in_background(receiving, channel: Any, task_id: str, request: 
     )
 
 
+# ---------------------------------------------------------------------------
+# Eval mode (`20261111-compat-eval-mode`)
+# ---------------------------------------------------------------------------
+#
+# An ordinary request returns the first reply of its task.  For a task the
+# assistant delegates, that reply is the hand-off marker and the answer comes
+# two turns later under the same task id.  An eval request runs the task under
+# the EVAL policy and waits for it to *settle* (acc.channels.settler).
+
+
+def _eval_result(request: Any, settled: Any) -> tuple[str, Any, dict[str, Any]]:
+    """A settled eval task as a dispatcher result, or the error it ended in."""
+    from acc.channels import settler  # noqa: PLC0415
+
+    record = settled.extension()
+    if settled.status == settler.COMPLETED:
+        return settled.answer, settled.usage, record
+    if settled.status == settler.REFUSED:
+        # The same shape as a reply blocked during execution: a refusal is an
+        # answer the client must not mistake for a completion.
+        raise compat.CompatError(
+            f"the collective refused this request: {settled.reason}",
+            status=403, error_type="policy_violation", extra=record,
+        )
+    # 424, not 5xx: the request was understood and the collective could not
+    # carry it out.  Standard clients retry a 5xx, and a retry here runs the
+    # whole task again for the same result.
+    raise compat.CompatError(
+        f"the collective could not complete this request: {settled.reason}",
+        status=424, error_type="task_failed", extra=record,
+    )
+
+
+async def _finish_eval_in_background(waiting, channel: Any, task_id: str, request: Any) -> None:
+    """:func:`_finish_in_background` for a task that settles."""
+    try:
+        settled = await waiting
+    except asyncio.TimeoutError:
+        _pending.resolve(task_id, status="expired")
+        return
+    except Exception:  # noqa: BLE001 -- a background waiter must not escape
+        logger.exception("compat: background settle failed (task_id=%s)", task_id)
+        _pending.resolve(task_id, status="failed")
+        return
+    finally:
+        await channel.close()
+
+    try:
+        answer, usage, record = _eval_result(request, settled)
+    except compat.CompatError as exc:
+        _pending.resolve(
+            task_id,
+            status="refused" if exc.status == 403 else "failed",
+            result={"detail": str(exc), "acc": exc.extra},
+        )
+        return
+    _pending.resolve(
+        task_id,
+        status="completed",
+        result=compat.completion_response(request, answer, usage=usage, acc=record),
+    )
+
+
+async def _dispatch_eval(
+    obs: Any, collective_id: str, request: Any, caller: Any,
+    attribution: dict[str, Any], prompt: str,
+) -> tuple[str, Any, dict[str, Any]]:
+    """Run one eval request: EVAL mode, the caller's own attribution, a memory
+    scope per run, and the settled answer."""
+    from acc.channels.settler import TaskSettler  # noqa: PLC0415
+    from acc.channels.webgui import WebPromptChannel  # noqa: PLC0415
+    from acc.memory_scope import EVAL_SCOPE_PREFIX  # noqa: PLC0415
+    from acc.operating_modes import MODE_EVAL  # noqa: PLC0415
+
+    settler = TaskSettler(origin_role=request.role)
+    settled: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    def on_event(data: dict) -> None:
+        result = settler.feed(data)
+        if result is not None and not settled.done():
+            settled.set_result(result)
+
+    # One run is one memory.  A caller that names no run gets a scope of its
+    # own per request: an eval never shares a memory by accident.
+    run = request.run_id or f"req-{uuid.uuid4().hex[:16]}"
+    channel = WebPromptChannel(
+        obs, collective_id=collective_id,
+        from_agent=f"compat:{caller.subject}",
+        # The key's principal, as Caller.attribution() describes it: an eval
+        # task is isolated from the operator's memory and stops at the
+        # requester ceiling.
+        attribution={**attribution, "requester_scope": f"{EVAL_SCOPE_PREFIX}{run}"},
+    )
+    task_id = await channel.send(
+        prompt=prompt,
+        target_role=request.role,
+        operating_mode=MODE_EVAL,
+        session_id=request.session_id or None,
+        end_user=request.end_user or None,
+        on_event=on_event,
+    )
+    # As for an ordinary request: one wait, for the caller's window and then
+    # in the background.  The window is the caller's to set in eval mode --
+    # a harness that cannot follow a 202 asks to be held until the answer.
+    waiting = asyncio.ensure_future(asyncio.wait_for(settled, timeout=BACKGROUND_TIMEOUT_S))
+    done, _ = await asyncio.wait({waiting}, timeout=request.wait_s or DISPATCH_TIMEOUT_S)
+    if not done:
+        asyncio.ensure_future(_finish_eval_in_background(waiting, channel, task_id, request))
+        raise compat.DispatchPending(task_id)
+    try:
+        outcome = waiting.result()
+    except asyncio.TimeoutError:
+        raise compat.CompatError(
+            f"the task did not settle within {BACKGROUND_TIMEOUT_S}s",
+            status=504, error_type="server_error",
+        )
+    finally:
+        await channel.close()
+    return _eval_result(request, outcome)
+
+
 async def _make_dispatch(collective_id: str, hub: Any):
     """Submit to the collective and wait for the reply."""
     from acc.channels.webgui import WebPromptChannel  # noqa: PLC0415
@@ -205,9 +326,17 @@ async def _make_dispatch(collective_id: str, hub: Any):
         if request.system:
             prompt = f"{request.system}\n\n{prompt}"
 
+        if request.eval:
+            return await _dispatch_eval(obs, collective_id, request, caller, attribution, prompt)
+
         channel = WebPromptChannel(
             obs, collective_id=collective_id,
             from_agent=f"compat:{caller.subject}",
+            # The key's principal (Caller.attribution()).  Without it the
+            # channel stamps the principal of this server process: an
+            # operator, the pooled ``tui`` memory scope and no requester
+            # ceiling, for every key.
+            attribution=attribution,
         )
         task_id = await channel.send(
             prompt=prompt,

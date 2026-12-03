@@ -1,0 +1,47 @@
+# Production Enterprise Contract policy — proposal 066 step 3.
+#
+# The development default (enterprise-contract.yaml) accepts a package with
+# no attestations at all.  This policy does not: every install must carry
+# SIGNED in-toto attestations (cosign bundles, `acc-pkg attest`) whose
+# subject is the package being installed.
+#
+#   acc-pkg install <pkg> --key <pub> \
+#       --attestation-bundle <pkg>.eval-pass-v1.att.bundle \
+#       --attestation-bundle <pkg>.cat-abc-smoke-v1.att.bundle \
+#       --ec-policy /etc/acc/policy/enterprise-contract.prod.yaml
+#
+# Unsigned rows from --attestations YAML are reported and do not count.
+#
+# Per-kind signers: by default each attestation must be signed by the same
+# identity as the package.  Add a `signer:` block to a row when the eval
+# attestor differs from the publisher, e.g.
+#
+#   - kind: eval_pass
+#     signer:
+#       issuer: https://token.actions.githubusercontent.com
+#       subject_pattern: ^https://github\.com/<org>/<evals-repo>/
+#     # or, air-gapped:  key_path: /etc/acc/keys/eval-attestor.pub
+
+schema_version: 1
+
+allow_empty_attestation_bundle: false
+require_signed_attestations: true
+minimum_signers: 1
+
+required_attestations:
+
+  # Cat-A/B/C governance smoke pass — the role's golden-prompt suite ran
+  # clean against the reference ACC core.
+  # Predicate type (default): https://acc.ic3networks.com/attestation/cat-abc-smoke/v1
+  - kind: cat_abc_smoke
+
+  # Package evals — every model in `verdicts` must report `pass`.
+  # Predicate type (default): https://acc.ic3networks.com/attestation/eval-pass/v1
+  - kind: eval_pass
+    require_verdict_pass: true
+
+  # Build provenance (SLSA) is required once the Tekton Chains lane lands
+  # (066 step 7).  Until then a blob signed outside a pipeline cannot carry it,
+  # so it is listed here commented out rather than failing every install.
+  # - kind: build_provenance
+  #   predicate_type: "https://slsa.dev/provenance/v1"

@@ -171,6 +171,14 @@ def index(*, root: Path | None = None) -> list[SessionInfo]:
     return out
 
 
+def get(session_id: str, *, root: Path | None = None) -> SessionInfo | None:
+    """One session's summary, or None when there is no such session."""
+    from acc import tracelog  # noqa: PLC0415
+
+    records = tracelog.load_session(session_id, root=root)
+    return _summarise(session_id, records) if records else None
+
+
 def search(
     query: str = "",
     *,

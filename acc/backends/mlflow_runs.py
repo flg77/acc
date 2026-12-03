@@ -58,8 +58,6 @@ def _configured_uri() -> str:
         uri = str(getattr(getattr(load_config(), "evals", None), "mlflow_tracking_uri", "") or "").strip()
     except Exception:  # noqa: BLE001 -- no config, no MLflow
         return ""
-    if uri:
-        os.environ[_ENV_TRACKING_URI] = uri  # mlflow itself reads the env
     return uri
 
 
@@ -149,7 +147,7 @@ def mlflow_run(
     try:
         import mlflow  # noqa: PLC0415
 
-        mlflow.set_tracking_uri(os.environ[_ENV_TRACKING_URI].strip())
+        mlflow.set_tracking_uri(_configured_uri())
         mlflow.set_experiment(_experiment_name(experiment))
         with mlflow.start_run(run_name=run_name) as run:
             if params:

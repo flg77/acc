@@ -571,6 +571,18 @@ export const writeSecret = (name: string, value: string) =>
   postJSON<{ name: string; target: SecretTarget; written_by: string; note: string }>(
     `/api/secrets/${encodeURIComponent(name)}`, { value });
 
+// --- branding — the shared corporate logo; colours stay in each browser ------
+
+/** `stored`: the server keeps the logo for everyone (else: reason says why not). */
+export type ServerBranding = { logo: string | null; stored: boolean; where: string; reason: string };
+
+export const fetchBranding = () => getJSON<ServerBranding>("/api/branding");
+
+export const setServerLogo = (logo: string) =>
+  putJSON<{ written_by: string }>("/api/branding/logo", { logo });
+
+export const removeServerLogo = () => deleteJSON<{ written_by: string }>("/api/branding/logo");
+
 export type CatalogRow = {
   id: string;
   tier: string;

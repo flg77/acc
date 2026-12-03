@@ -65,6 +65,9 @@ with newer builds); nothing else in this folder depends on the sync.
 * **PatternFly first.** If PatternFly has the component, use it unchanged. A new
   class in `acc.css` needs a sentence in its header saying what PatternFly lacks.
 * **No colour values.** Only PatternFly tokens, so every theme follows.
+  The one place colours are defined is the brand layer,
+  `webgui/src/theme/theme.css`: it sets PatternFly's tokens from the
+  palette chosen under Settings → Appearance, so this rule still holds here.
 * **Reasons are text.** A disabled control shows why beside it, from
   `/api/environment` — never only a tooltip, never a host command in a cluster.
 * **900 px and framed.** Every card must hold at the width of a Showroom tab,

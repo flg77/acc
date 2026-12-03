@@ -275,6 +275,7 @@ class HumanOversightQueue:
         *,
         policy: str,
         outcome: str = "",
+        approver: str = "",
     ) -> str:
         """Record a proposal the operating mode executed without asking.
 
@@ -283,6 +284,10 @@ class HumanOversightQueue:
         ``approver_id`` = ``policy:<mode>`` so the history names the policy
         as the approver, never a person.  It is never PENDING, so no gate
         card / queue row appears and nothing waits on it.
+
+        *approver* replaces the default ``policy:<mode>`` when the policy acts
+        for a named caller: an evaluation run records
+        ``eval-policy:<key subject>``, so the history says whose run it was.
 
         Returns the ``oversight_id`` of the recorded row.
         """
@@ -298,7 +303,7 @@ class HumanOversightQueue:
             submitted_at_ms=now_ms,
             timeout_ms=now_ms,
             status="AUTO_APPROVED",
-            approver_id=f"policy:{policy}",
+            approver_id=approver or f"policy:{policy}",
             resolved_at_ms=now_ms,
             outcome=outcome,
         )

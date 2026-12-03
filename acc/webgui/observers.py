@@ -58,6 +58,14 @@ class ObserverHub:
         self._ws_clients: dict[str, set] = {cid: set() for cid in collective_ids}
         # socket -> (attribution, tier) for principals whose view is filtered
         self._ws_viewers: dict = {}
+        # Called with (cid, snapshot dict) on every update -- the mobile API's
+        # decision events (vault proposal 064).
+        self._snapshot_listeners: list = []
+
+    def add_snapshot_listener(self, callback) -> None:
+        """Call *callback(cid, data)* on every snapshot.  It must be quick and
+        must not raise; a raise is logged and the fan-out goes on."""
+        self._snapshot_listeners.append(callback)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -151,6 +159,11 @@ class ObserverHub:
                 logger.exception("webgui: snapshot serialise failed (%s)", cid)
                 continue
             self._latest[cid] = data
+            for listener in self._snapshot_listeners:
+                try:
+                    listener(cid, data)
+                except Exception:
+                    logger.exception("webgui: snapshot listener failed (%s)", cid)
             await self._broadcast(cid, data)
 
     async def _broadcast(self, cid: str, data: dict) -> None:

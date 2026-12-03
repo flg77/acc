@@ -353,4 +353,6 @@ def test_konflux_pipeline_template_parses():
     task_names = [t["name"] for t in doc["spec"]["tasks"]]
     assert "clone" in task_names
     assert "build" in task_names
-    assert "publish" in task_names
+    # 066 step 7: publish became sign + attest + OCI push, then a policy gate.
+    assert "sign-push" in task_names
+    assert "gate" in task_names

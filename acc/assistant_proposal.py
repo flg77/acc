@@ -60,6 +60,7 @@ from acc.operating_modes import (
     MODE_ASK_ONCE,
     MODE_ASK_PERMISSIONS,
     MODE_AUTO,
+    MODE_EVAL,
     MODE_PLAN,
     normalise,
 )
@@ -130,6 +131,9 @@ DEFAULT_RISK_LEVEL: dict[str, str] = {
 DISPATCH_PLAN = "plan"        # render as reasoning only; no execute
 DISPATCH_QUEUE = "queue"      # enqueue on Compliance oversight surface
 DISPATCH_EXECUTE = "execute"  # publish the underlying mutation immediately
+# EVAL only: neither run nor asked.  Recorded (``eval_declined``) and dropped,
+# so an evaluation run leaves no oversight item behind.
+DISPATCH_DECLINE = "decline"
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +258,15 @@ _NEVER_AUTOEXEC: frozenset[str] = frozenset({
 })
 
 
+#: What an evaluation run (:data:`acc.operating_modes.MODE_EVAL`) executes on
+#: its own: the hand-off, which is the thing being measured.  Everything else
+#: is declined -- a spawn, an infuse or a lifecycle action changes the system
+#: under test (two runs of one release would stop being comparable), and the
+#: rest need a person who is not there.  Lifecycle is declined too (operator,
+#: 2026-11-11): an eval collective is staffed before the run.
+_EVAL_AUTOEXEC: frozenset[str] = frozenset({PROPOSAL_ROUTE})
+
+
 #: `20260923-lessons-that-travel` Phase 8 -- every subject dispatching each
 #: kind may publish.  One table, so "may this identity dispatch this kind?"
 #: is a question with an answer instead of a thing you find out from the
@@ -322,9 +335,16 @@ def decide_dispatch(operating_mode: str, kind: str, *, operator_mode: str | None
     the dev/prod distinction now lives where it belongs, at the signing
     floor inside the install (``_infuse_allow_unsigned``), not in the
     dispatch decision.
+
+    EVAL has its own two-valued table: :data:`_EVAL_AUTOEXEC` executes and
+    every other kind -- an unrecognised one included -- is
+    ``DISPATCH_DECLINE``.  It never queues: an evaluation run has nobody to
+    ask and must not leave an item in the operator's queue.
     """
     del operator_mode  # see docstring
     mode = normalise(operating_mode or "")
+    if mode == MODE_EVAL:
+        return DISPATCH_EXECUTE if kind in _EVAL_AUTOEXEC else DISPATCH_DECLINE
     if kind not in PROPOSAL_KINDS:
         return DISPATCH_QUEUE
     if mode == MODE_PLAN:
@@ -1336,8 +1356,14 @@ async def _dispatch_route(signaling, cid: str, p: AssistantProposal) -> bool:
         brief=p.rationale,
         round_=int(p.params.get("review_round") or 0),
         operating_mode=str(p.params.get("operating_mode") or ""),
+        carry=p.params.get("carry"),
     )
     payload = {
+        # An evaluation run and a compat task: the requester travels with the
+        # hand-off, so the specialist's episode lands in the requester's
+        # memory scope and its work under the requester's ceiling.
+        # First in the dict: nothing a carry names can replace a field below.
+        **block.get("carry", {}),
         "signal_type": SIG_TASK_ASSIGN,
         "trigger": "assistant_proposal",
         "proposal_id": p.proposal_id,
@@ -1431,6 +1457,7 @@ __all__ = [
     "DISPATCH_PLAN",
     "DISPATCH_QUEUE",
     "DISPATCH_EXECUTE",
+    "DISPATCH_DECLINE",
     "AssistantProposal",
     "decide_dispatch",
     "parse_proposal_markers",

@@ -98,6 +98,7 @@ class NATSObserver:
         self._subscription: Any = None
         # 1.5 -- per-task_id follow-up callbacks (continuation replies).
         self._task_followup_listeners: dict[str, list] = {}
+        self._task_event_listeners: dict[str, Any] = {}
         # PR-B — per-task_id Future registry.  Channels (TUIPromptChannel
         # and friends) call ``register_task_listener`` with a fresh
         # Future before publishing TASK_ASSIGN, then await the Future to
@@ -254,6 +255,38 @@ class NATSObserver:
     def unregister_task_followup_listener(self, task_id: str) -> None:
         """Release the thread for *task_id*.  Idempotent."""
         self._task_followup_listeners.pop(task_id, None)
+
+    # ------------------------------------------------------------------
+    # EV-02 -- per-task_id event listener (every completion + outcome)
+    # ------------------------------------------------------------------
+
+    def register_task_event_listener(self, task_id: str, callback) -> None:
+        """Bind *callback* to every TASK_COMPLETE and every
+        ASSISTANT_PROPOSAL_OUTCOME carrying *task_id*.
+
+        A delegated task completes several times under one id (the
+        assistant's first reply, the specialist's answer, the review turn),
+        and how it ended is told by outcome events, not by a completion.
+        The compat endpoint's eval mode registers this to settle on the
+        outcome (:mod:`acc.channels.settler`).  One callback per task; same
+        sync / quick-callback contract as the progress listeners.
+        """
+        self._task_event_listeners[task_id] = callback
+
+    def unregister_task_event_listener(self, task_id: str) -> None:
+        """Release the listener for *task_id*.  Idempotent."""
+        self._task_event_listeners.pop(task_id, None)
+
+    def _fan_out_task_event(self, data: dict) -> None:
+        callback = self._task_event_listeners.get(str(data.get("task_id") or ""))
+        if callback is None:
+            return
+        try:
+            callback(data)
+        except Exception:  # noqa: BLE001 -- one bad listener must not stop routing
+            logger.exception(
+                "task_event: listener failed for %s", str(data.get("task_id"))[:12],
+            )
 
     # ------------------------------------------------------------------
     # PR-1 cluster — per-cluster_id event fan-out
@@ -547,6 +580,7 @@ class NATSObserver:
         outcomes = self._snapshot.assistant_outcomes
         outcomes.append(dict(data))
         del outcomes[:-50]
+        self._fan_out_task_event(data)
 
     @handles("EXTERNAL_WORK")
     def _route_external_work(self, agent_id: str, data: dict) -> None:
@@ -771,6 +805,8 @@ class NATSObserver:
                             "task_complete: follow-up listener failed for %s",
                             task_id[:12],
                         )
+            elif task_id in self._task_event_listeners:
+                pass  # a later completion of a settling task; delivered below
             else:
                 logger.warning(
                     "task_complete: NO listener for task_id=%r "
@@ -783,6 +819,7 @@ class NATSObserver:
             # progress listeners for this task_id so callers don't have
             # to manually reach for unregister_task_progress_listener.
             self._task_progress_listeners.pop(task_id, None)
+            self._fan_out_task_event(data)
 
         # PR-1 cluster — fan TASK_COMPLETE out to per-cluster listeners
         # so the panel can transition the matching member row to its

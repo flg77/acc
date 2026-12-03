@@ -262,6 +262,21 @@ async def oversight_decision(
     principal: Principal = Depends(require_operator),
 ) -> dict:
     """Publish an OVERSIGHT_DECISION — the Compliance screen's approve/reject."""
+    return await publish_oversight_decision(req, hub, principal)
+
+
+async def publish_oversight_decision(
+    req: OversightRequest, hub: ObserverHub, principal: Principal, *, device_id: str = "",
+    delegate_to: str = "",
+) -> dict:
+    """The decision as the WebGUI publishes it.  *device_id* names the paired
+    phone it came from (mobile API, slice 6); the approver stays
+    ``webgui:<user>``, because a two-approver row counts distinct approvers
+    and one person on two devices is still one.
+
+    *delegate_to* hands the row on instead (``decision: DELEGATE``, UX-06), as
+    ``acc-cli oversight delegate`` does; *req.reason* is the note.  The row
+    stays pending."""
     from acc.signals import subject_oversight_decision  # noqa: PLC0415
 
     obs = _require_observer(hub, req.collective_id)
@@ -279,10 +294,15 @@ async def oversight_decision(
     }
     if req.answer:
         payload["answer"] = req.answer
+    if delegate_to:
+        payload["decision"] = "DELEGATE"
+        payload["delegate_to"] = delegate_to
+    if device_id:
+        payload["approver_device"] = device_id
     await obs.publish(
         subject_oversight_decision(req.collective_id, req.oversight_id), payload,
     )
-    return {"status": "published", "decision": req.decision}
+    return {"status": "published", "decision": payload["decision"]}
 
 
 @router.post("/mission")

@@ -56,7 +56,7 @@ def create_app():
 
     from acc.webgui.observers import ObserverHub
     from acc.webgui import (
-        auth, routes_action, routes_auth,
+        auth, routes_action, routes_auth, routes_branding,
     routes_attachments, routes_config, routes_governance, routes_read,
         routes_knowledge, routes_roles, routes_secrets, routes_trace, ws,
     )
@@ -105,6 +105,7 @@ def create_app():
     app.include_router(routes_attachments.router)  # each endpoint gates its own auth
     app.include_router(routes_config.router)  # each endpoint gates its own auth
     app.include_router(routes_secrets.router)  # UX-07 -- each endpoint gates its own auth
+    app.include_router(routes_branding.router)  # the shared logo -- each endpoint gates its own auth
     app.include_router(routes_roles.router)  # Stage 2.4 — each endpoint gates its own auth
     # `20260928-rdf-provenance-and-memory-views` -- memory, learnings, lineage,
     # contributions.  Each endpoint gates its own auth (viewer); the view model
@@ -119,6 +120,13 @@ def create_app():
     if routes_compat.is_enabled():
         app.include_router(routes_compat.router)  # gates its own auth
         logger.info("webgui: OpenAI-compatible endpoint mounted at /v1")
+    # Vault proposal 064 -- the mobile API, mounted only when switched on.
+    from acc.webgui import routes_mobile  # noqa: PLC0415
+
+    if routes_mobile.is_enabled():
+        app.include_router(routes_mobile.router)  # gates its own auth
+        routes_mobile.attach(hub)  # decision events for the stream
+        logger.info("webgui: mobile API mounted at /api/m")
 
     app.include_router(ws.router)
 

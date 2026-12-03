@@ -59,6 +59,18 @@ The per-user catalog list (default \fB~/.acc/catalogs.yaml\fR).
 .B COSIGN_PRIVATE_KEY
 Private key for keypair signing in \fBpublish\fR when \fB\-\-key\fR is not given.
 .TP
+.B ACC_ORAS_BIN
+The \fBoras\fR binary for \fBpush\fR, \fBfetch\fR and \fBoci://\fR installs
+(default: \fBoras\fR on PATH).
+.TP
+.B ACC_SIGSTORE_HOME
+Where \fBtrust init\fR keeps one TUF cache per private Sigstore mirror
+(default \fB~/.acc/sigstore\fR).
+.TP
+.B ACC_EC_ENGINE
+\fByaml\fR (default) or \fBrego\fR: the engine \fBinstall\fR and \fBverify\fR
+judge attestations with when \fB\-\-ec\-engine\fR is not given.
+.TP
 .BR SIGSTORE_ID_TOKEN ", " SIGSTORE_OIDC_ISSUER
 The OIDC token and issuer for keyless signing; \fBacc\-pkg login\fR reports
 whether they are usable.
@@ -71,7 +83,12 @@ The installed packages and their registry.
 The catalogs \fBlist \-\-available\fR and the resolver read.
 .TP
 .I /etc/acc/policy/enterprise\-contract.yaml
-The default Enterprise Contract policy for \fBinstall\fR and \fBverify\fR.
+The default Enterprise Contract policy for \fBinstall\fR and \fBverify\fR
+(development: an empty attestation set is accepted).
+.TP
+.I /etc/acc/policy/enterprise\-contract.prod.yaml
+The production policy: only signed attestations about the package count
+(\fB\-\-attestation\-bundle\fR).
 .SH EXIT STATUS
 .TP
 .B 0
@@ -102,6 +119,13 @@ acc\-pkg validate ./my_role
 acc\-pkg build ./my_role \-o dist/my_role.accpkg
 acc\-pkg publish dist/my_role.accpkg \-\-catalog\-url https://catalog.example/
 acc\-pkg install dist/my_role.accpkg \-\-key cosign.pub
+acc\-pkg attest dist/my_role.accpkg \-\-type eval_pass \-\-predicate evals.json \-\-key cosign.key
+acc\-pkg bom sign bom.yaml \-\-key cosign.key
+acc\-pkg bom verify bom.yaml \-\-key cosign.pub
+acc\-pkg bom export bom.yaml \-o bom.cdx.json
+acc\-pkg push dist/my_role.accpkg oci://quay.io/acc/my_role:0.1.0
+acc\-pkg install oci://quay.io/acc/my_role@sha256:<digest> \-\-key cosign.pub
+acc\-pkg trust init \-\-catalog acc\-internal
 acc\-pkg list \-\-available
 acc\-pkg qf \-\-kind role coding_agent    # which package provides a role
 acc\-pkg qv                              # re-check every installed hash

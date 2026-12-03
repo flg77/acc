@@ -55,6 +55,12 @@ DEFAULT_MODES: dict[str, str] = {
     "subscription": ISOLATED,
 }
 
+#: ``requester_scope`` of an evaluation run: ``eval:<run id>``.  The compat
+#: endpoint stamps it in eval mode (``acc.compat_endpoint``); on an isolated
+#: surface it narrows the caller's memory to that run.  Any other
+#: ``requester_scope`` leaves an isolated surface's key as it was.
+EVAL_SCOPE_PREFIX = "eval:"
+
 #: A surface nothing has a policy for is isolated, not pooled. The next adapter
 #: added is the one most likely to be missing from the table above, and the
 #: failure that matters is the one where its callers quietly share a memory.
@@ -121,6 +127,13 @@ def scope_key(task_payload: dict[str, Any] | None) -> str:
         # what a private conversation is.
         return f"{source}@{_who(task_payload, source)}"
 
+    run = str(task_payload.get("requester_scope") or "").strip()
+    if run.startswith(EVAL_SCOPE_PREFIX) and len(run) > len(EVAL_SCOPE_PREFIX):
+        # An evaluation run is its own memory within its caller's: two runs
+        # that could read each other's episodes are not independent, and a
+        # score would then depend on what ran before it.  "/" and not "#" or
+        # "@", which source_of_scope() splits on.
+        return f"{source}@{_who(task_payload, source)}/{run}"
     return f"{source}@{_who(task_payload, source)}"
 
 

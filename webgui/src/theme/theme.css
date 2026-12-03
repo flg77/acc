@@ -1,0 +1,195 @@
+/* The ACC look — the Summit Connect deck's visual system on PatternFly.
+ *
+ * A dark grid canvas with a brand glow, panels with a lit top edge and a
+ * 14 px radius, mono uppercase table heads, a brand gradient under the
+ * masthead.  Three colours drive all of it — --acc-brand, --acc-brand-light,
+ * --acc-brand-dark — set on <html> by src/theme/branding.tsx from the palette
+ * chosen under Settings → Appearance.  Everything else is derived here, as
+ * PatternFly tokens where one exists, so components follow without a rule
+ * each.  Scoped under .acc-theme (set by branding.tsx), which also outranks
+ * PatternFly's own :root and :where(.pf-v6-theme-dark) token blocks.
+ */
+
+:root.acc-theme {
+  --acc-brand: #ee0000;
+  --acc-brand-light: #ff8080;
+  --acc-brand-dark: #a30000;
+  --acc-grad: linear-gradient(90deg, var(--acc-brand-light) 0%, var(--acc-brand) 50%, var(--acc-brand-dark) 100%);
+  --acc-radius: 14px;
+
+  --pf-t--global--color--brand--default: var(--acc-brand);
+  --pf-t--global--color--brand--hover: var(--acc-brand-dark);
+  --pf-t--global--color--brand--clicked: var(--acc-brand-dark);
+  --pf-t--global--color--brand--subtle--default: color-mix(in srgb, var(--acc-brand) 12%, transparent);
+  --pf-t--global--text--color--link--default: var(--acc-brand-dark);
+  --pf-t--global--text--color--link--hover: var(--acc-brand);
+  --pf-t--global--text--color--on-brand--default: #ffffff;
+  --pf-t--global--border--color--clicked: var(--acc-brand);
+  --pf-t--global--border--radius--action--default: 8px;
+  --pf-t--global--border--radius--medium: var(--acc-radius);
+
+  --acc-canvas: #f4f4f4;
+  --acc-panel: #ffffff;
+  --acc-line: #e0e0e0;
+  --acc-glow: 0 1px 2px rgb(0 0 0 / 0.06), 0 18px 40px -28px color-mix(in srgb, var(--acc-brand) 45%, transparent);
+}
+
+/* The deck itself: near-black canvas, translucent panels, grey hairlines. */
+:root.acc-theme.pf-v6-theme-dark {
+  --pf-t--global--color--brand--hover: color-mix(in srgb, var(--acc-brand) 80%, #ffffff);
+  --pf-t--global--color--brand--clicked: var(--acc-brand-light);
+  --pf-t--global--text--color--link--default: var(--acc-brand-light);
+  --pf-t--global--text--color--link--hover: color-mix(in srgb, var(--acc-brand-light) 70%, #ffffff);
+  --pf-t--global--background--color--primary--default: rgb(24 24 24 / 0.88);
+  --pf-t--global--background--color--secondary--default: #111111;
+  --pf-t--global--background--color--floating--default: #181818;
+  --pf-t--global--border--color--default: #4a4a4a;
+  --pf-t--global--border--color--subtle: #303030;
+  --pf-t--global--text--color--regular: #ffffff;
+  --pf-t--global--text--color--subtle: #b8b8b8;
+
+  --acc-canvas: #0a0a0a;
+  --acc-panel: rgb(24 24 24 / 0.88);
+  --acc-line: #303030;
+  --acc-glow: inset 0 1px 0 color-mix(in srgb, var(--acc-brand) 28%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--acc-brand) 8%, transparent),
+    0 20px 50px -30px color-mix(in srgb, var(--acc-brand) 45%, transparent);
+}
+
+/* ── canvas ──────────────────────────────────────────────────────────────── */
+.acc-theme body { background: var(--acc-canvas); }
+.acc-theme .pf-v6-c-page {
+  --pf-v6-c-page--BackgroundColor: transparent;
+  --pf-v6-c-page__main-container--BackgroundColor: transparent;
+  --pf-v6-c-page__main-container--BorderColor: transparent;
+  --pf-v6-c-page__main-section--BackgroundColor: transparent;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, color-mix(in srgb, var(--acc-brand) 10%, transparent), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, color-mix(in srgb, var(--acc-brand) 7%, transparent), transparent 60%),
+    var(--acc-canvas);
+  background-attachment: fixed;
+}
+.acc-theme.pf-v6-theme-dark .pf-v6-c-page {
+  background:
+    radial-gradient(1200px 600px at 85% -10%, color-mix(in srgb, var(--acc-brand) 18%, transparent), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, color-mix(in srgb, var(--acc-brand) 12%, transparent), transparent 60%),
+    linear-gradient(rgb(180 180 180 / 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(180 180 180 / 0.05) 1px, transparent 1px),
+    var(--acc-canvas);
+  background-size: auto, auto, 48px 48px, 48px 48px, auto;
+  background-attachment: fixed;
+}
+
+/* ── masthead: the deck's top bar, with its progress line under it ────────── */
+.acc-theme .pf-v6-c-masthead {
+  --pf-v6-c-masthead--BackgroundColor: rgb(255 255 255 / 0.94);
+  position: relative;
+  backdrop-filter: blur(8px);
+}
+.acc-theme.pf-v6-theme-dark .pf-v6-c-masthead { --pf-v6-c-masthead--BackgroundColor: rgb(12 12 12 / 0.94); }
+.acc-theme .pf-v6-c-masthead::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  block-size: 3px;
+  background: var(--acc-grad);
+  z-index: 1;
+}
+.acc-brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: inherit; }
+.acc-brand__mark { inline-size: 18px; block-size: 18px; border-radius: 4px; background: var(--acc-brand); flex: none; }
+.acc-brand__name {
+  font-family: var(--pf-t--global--font--family--heading);
+  font-weight: 800;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+  color: var(--pf-t--global--text--color--regular);
+}
+.acc-brand__logo { max-block-size: 32px; max-inline-size: 160px; object-fit: contain; display: block; }
+
+/* the current section: a brand-tinted chip, like the deck's active slide dot */
+.acc-theme .pf-v6-c-nav__link.pf-m-current {
+  background-color: color-mix(in srgb, var(--acc-brand) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc-brand) 45%, transparent);
+  color: var(--pf-t--global--text--color--regular);
+}
+
+/* ── type ────────────────────────────────────────────────────────────────── */
+.acc-theme .pf-v6-c-title { font-weight: 800; letter-spacing: -0.02em; }
+.acc-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 700 0.75rem var(--pf-t--global--font--family--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--pf-t--global--text--color--link--default);
+}
+.acc-section-head { --pf-v6-c-page__main-section--PaddingBlockEnd: 0; }
+.acc-eyebrow::before { content: ""; inline-size: 28px; block-size: 2px; background: var(--acc-grad); }
+
+/* ── panels: the deck's cards ────────────────────────────────────────────── */
+.acc-theme .pf-v6-c-card {
+  --pf-v6-c-card--BorderColor: var(--acc-line);
+  --pf-v6-c-card--BorderRadius: var(--acc-radius);
+  --pf-v6-c-card--BackgroundColor: var(--acc-panel);
+  box-shadow: var(--acc-glow);
+  transition: border-color 0.2s ease;
+}
+.acc-theme .pf-v6-c-card:hover { --pf-v6-c-card--BorderColor: color-mix(in srgb, var(--acc-brand) 45%, var(--acc-line)); }
+.acc-theme .pf-v6-c-card__title-text {
+  font-family: var(--pf-t--global--font--family--heading);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* the legacy screens' panels look the same */
+.acc-theme .legacy .card {
+  background: var(--acc-panel);
+  border-color: var(--acc-line);
+  border-radius: var(--acc-radius);
+  box-shadow: var(--acc-glow);
+}
+.acc-theme .legacy .card h3 { color: var(--pf-t--global--text--color--link--default); }
+.acc-theme .legacy button { border-radius: 8px; }
+.acc-theme .legacy input,
+.acc-theme .legacy textarea,
+.acc-theme .legacy select { border-radius: 8px; }
+
+/* ── tables: mono, uppercase heads ───────────────────────────────────────── */
+.acc-theme .pf-v6-c-table thead th,
+.acc-theme .legacy table.data th {
+  font-family: var(--pf-t--global--font--family--mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pf-t--global--text--color--subtle);
+}
+.acc-theme .pf-v6-c-table { --pf-v6-c-table--BackgroundColor: transparent; }
+
+/* ── the environment bar: the deck's takeaway strip ──────────────────────── */
+.acc-theme .pf-v6-c-banner.pf-m-blue {
+  --pf-v6-c-banner--BackgroundColor: transparent;
+  --pf-v6-c-banner--Color: var(--pf-t--global--text--color--regular);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--acc-brand) 14%, var(--acc-canvas)), var(--acc-canvas));
+  border-inline-start: 4px solid var(--acc-brand);
+  backdrop-filter: blur(8px);
+}
+
+/* ── focus ───────────────────────────────────────────────────────────────── */
+.acc-theme :focus-visible { outline-color: var(--acc-brand-light); }
+
+/* ── Settings → Appearance ───────────────────────────────────────────────── */
+.acc-swatches { display: flex; gap: 4px; }
+.acc-swatches i { inline-size: 1.25rem; block-size: 1.25rem; border-radius: 4px; display: block; }
+.acc-palettes { display: grid; gap: var(--pf-t--global--spacer--md); grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); }
+.acc-palette-strip { block-size: 4px; border-radius: 2px; margin-block-start: var(--pf-t--global--spacer--sm); }
+.acc-logo-preview {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+  border: 1px dashed var(--acc-line);
+  border-radius: 8px;
+  min-block-size: 3rem;
+}

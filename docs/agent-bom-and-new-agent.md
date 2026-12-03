@@ -65,7 +65,9 @@ the Assistant to:
 1. **Elicit** the missing details — the roles, the per-role model, the required
    packages, the **deploy target** (`rhoai` / `edge` / `standalone`), and the
    **data-residency** posture.
-2. **Produce a signed `AgentBOM`** plus a `collective.yaml` for review.
+2. **Produce an `AgentBOM`** plus a `collective.yaml` for review. The file is
+   unsigned when it leaves the Assistant; the operator signs it with
+   `acc-pkg bom sign` after review (see [Signing](#signing-proposal-066)).
 3. **Stop for oversight approval** — nothing deploys without it.
 
 So `/new-agent` is a front door to the same governance path everything else uses: the
@@ -140,6 +142,45 @@ module unit-tests without a live catalog or cosign. The catalog + cosign binding
 thin adapter the caller supplies. `agent_bom_json_schema()` emits the JSON Schema that
 will drive the future CRD `openAPIV3Schema` and a WebGUI form.
 
+`signing_floor_ok()` only checks that a signer is **named**. Whether the BOM file was
+actually signed is the job of `acc-pkg bom verify` (below).
+
+### Signing (proposal 066)
+
+```bash
+acc-pkg bom resolve bom.yaml                 # pin capabilities (061); rewrites the file
+acc-pkg bom sign bom.yaml --key cosign.key   # or keyless: no --key, OIDC via cosign
+acc-pkg bom verify bom.yaml --key cosign.pub # or --issuer <oidc> --subject <regex>
+```
+
+- `bom sign` writes `bom.yaml.sig` and a sigstore bundle `bom.yaml.bundle` next to the
+  file. Sign **after** `bom resolve`: resolve rewrites the file and warns that the old
+  signature is stale.
+- `bom verify` checks the signature first. An unsigned BOM fails (exit 5) unless
+  `--allow-unsigned` is passed (development only, audit-logged). A BOM edited after
+  signing fails with "the BOM signature does not verify".
+- **Anchor the signer.** Without `--key` or `--issuer`/`--subject`, the signature is
+  checked against the `required_signer` the BOM itself names, and `bom verify` warns:
+  someone who rewrites the BOM can rewrite its signer too. Pass the signer explicitly in
+  anything that enforces.
+
+### CycloneDX export (proposal 066 step 9)
+
+```bash
+acc-pkg bom export bom.yaml -o bom.cdx.json                  # CycloneDX 1.5
+acc-pkg bom export bom.yaml --spec-version 1.6 --models models.yaml
+```
+
+Writes the BOM as a CycloneDX SBOM so it sits next to container SBOMs in Trusted
+Profile Analyzer, which labels a document with a model component `aibom`. Packages and
+governance packs become `library` components (purl `pkg:generic/<scope>/<name>@<version>`),
+roles become `application` components, each role's model becomes a
+`machine-learning-model` component resolved through `models.yaml` (a role on the corpus
+default gets none), and every pinned capability carries its SHA-256. The document's
+serial number and `acc:agentbom.sha256` property come from the BOM file's bytes, which
+ties the SBOM to the signed BOM; exporting an unsigned BOM warns. 1.5 is the default
+because it is the lowest version TPA documents.
+
 ---
 
 ## 4. What's shipped vs. what's a follow-on
@@ -152,10 +193,17 @@ will drive the future CRD `openAPIV3Schema` and a WebGUI form.
 - The A-BOM **schema + pure verifier library** (`acc/pkg/agent_bom.py`) + its JSON
   Schema.
 
+**Shipped since:**
+
+- `acc-pkg bom resolve` / `acc-pkg bom verify --running` — capability digests (061).
+- `acc-pkg bom sign` and the signature check in `acc-pkg bom verify` (066).
+- `acc-pkg bom export --format cyclonedx` (066).
+
 **Declared follow-ons (NOT yet implemented):**
 
-- An `acc-pkg` resolve verb that takes an A-BOM and resolves/verifies its pins against
-  a live catalog.
+- Resolving and verifying an A-BOM's package pins against a **live catalog**
+  (`bom resolve` reads the packs installed on this host).
+- `/new-agent` signing the BOM it produces (today the operator runs `acc-pkg bom sign`).
 - `acc-deploy` adapters that realise an A-BOM on `rhoai` / `edge` / `standalone`.
 - The operator **`AgentBOM` CRD** (the thin wrapper over this schema).
 - An A-BOM **import** tool and A2A (agent-to-agent) wiring.

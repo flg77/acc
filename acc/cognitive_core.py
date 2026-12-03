@@ -268,6 +268,15 @@ class CognitiveResult:
     Prepended to the reasoning trace so the operator sees what the
     Assistant *would* have proposed without any mutation landing."""
 
+    assistant_proposals_declined: list = field(default_factory=list)
+    """Proposals routed to ``DISPATCH_DECLINE`` (EVAL mode only): agent.py
+    records each as ``eval_declined`` and neither runs nor queues it."""
+
+    assistant_proposals_dispatched: list = field(default_factory=list)
+    """Filled by agent.py, not here: the kinds of the executed proposals whose
+    dispatch actually went out.  ``TASK_COMPLETE`` reports them as
+    ``proposals_executed``."""
+
 
 # ---------------------------------------------------------------------------
 # Bridge delegation marker (ACC-9)
@@ -1856,6 +1865,7 @@ class CognitiveCore:
         # I/O (queue submit, bus publish, Redis cache).
         proposals_queued: list = []
         proposals_executed: list = []
+        proposals_declined: list = []
         proposals_plan: list[str] = []
         if (
             self._role_label == "assistant"
@@ -1864,12 +1874,14 @@ class CognitiveCore:
         ):
             try:
                 from acc.assistant_proposal import (  # noqa: PLC0415
+                    DISPATCH_DECLINE,
                     DISPATCH_EXECUTE,
                     DISPATCH_PLAN,
                     DISPATCH_QUEUE,
                     decide_dispatch,
                     parse_proposal_markers,
                 )
+                from acc.operating_modes import MODE_EVAL as _MODE_EVAL  # noqa: PLC0415
                 from acc.operating_modes import normalise as _norm_mode  # noqa: PLC0415
 
                 parsed = parse_proposal_markers(output_text)
@@ -1932,6 +1944,11 @@ class CognitiveCore:
                                 f"is above the requester's ceiling "
                                 f"{requester_ceiling}: {p.summary}"
                             )
+                            if mode == _MODE_EVAL:
+                                # An eval's result says what the assistant
+                                # wanted and did not get, whatever refused it.
+                                p.params["declined_reason"] = "above_ceiling"
+                                proposals_declined.append(p)
                             continue
                         # Fill context the parser couldn't know about.
                         p.collective_id = self._collective_id
@@ -1957,6 +1974,8 @@ class CognitiveCore:
                             proposals_executed.append(p)
                         elif action == DISPATCH_QUEUE:
                             proposals_queued.append(p)
+                        elif action == DISPATCH_DECLINE:
+                            proposals_declined.append(p)
             except Exception:
                 # Best-effort: a parse / classify failure logs and
                 # falls through.  The Assistant's main answer still
@@ -1989,6 +2008,7 @@ class CognitiveCore:
             assistant_proposals_queued=proposals_queued,
             assistant_proposals_executed=proposals_executed,
             assistant_proposals_plan=proposals_plan,
+            assistant_proposals_declined=proposals_declined,
             lessons_used=lessons_used,
             steer_used=steer_used,
             harness_fingerprint=harness_fingerprint,

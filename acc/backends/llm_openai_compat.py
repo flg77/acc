@@ -85,7 +85,7 @@ logger = logging.getLogger(__name__)
 _RETRYABLE_STATUS: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 
 
-_CONTROL_TOKEN_RE = re.compile(r"<\|[a-z_]{1,24}\|>")
+_CONTROL_TOKEN_RE = re.compile(r"(<\|[a-z_]{1,24}\|>)")
 """Model control tokens (`20260913-the-marker-channel`, MC-04).
 
 gpt-oss speaks the harmony format, which structures a reply as
@@ -101,9 +101,18 @@ def strip_control_tokens(text: "str | None") -> str:
 
     Keeps the text before the first control token plus each segment that follows
     a ``<|message|>``, and drops the rest -- so the channel *names*
-    (``commentary``, ``analysis``) go with the delimiters rather than being
-    left behind as stray words.  A no-op for any model that emits none, which
-    is every other model ACC talks to.
+    (``commentary``, ``final``) go with the delimiters rather than being left
+    behind as stray words.  A no-op for any model that emits none, which is
+    every other model ACC talks to.
+
+    A message on the ``analysis`` channel is the model's reasoning, not its
+    answer, and is dropped: kept, it stood in front of the answer
+    (``We will compute 17*3 = 51.51``).  The channel is the first word after
+    ``<|channel|>`` and belongs to the one message that follows it.  Every
+    other channel is kept -- ``commentary`` carries the tool markers.  When
+    nothing else is left the analysis text is returned after all: an empty
+    reply does not stay empty downstream (``_extract_output_text`` dumps the
+    response dict in its place), and the reasoning is the model's only text.
 
     ``None`` becomes ``""``: a provider may answer with a null content (gpt-oss
     does when it replies on a tool-call channel), and that used to reach
@@ -114,17 +123,18 @@ def strip_control_tokens(text: "str | None") -> str:
         return ""
     if "<|" not in text:
         return text
-    kept: list[str] = []
-    last_end = 0
-    keep_next = True   # the text before any control token is content
-    for match in _CONTROL_TOKEN_RE.finditer(text):
-        if keep_next:
-            kept.append(text[last_end:match.start()])
-        last_end = match.end()
-        keep_next = match.group(0) == "<|message|>"
-    if keep_next:
-        kept.append(text[last_end:])
-    return "".join(kept).strip()
+    # The capture group makes split() return [text, token, text, token, text...].
+    parts = _CONTROL_TOKEN_RE.split(text)
+    kept = [parts[0]]   # the text before any control token is content
+    analysis: list[str] = []
+    channel = ""        # named by <|channel|>, used by the next <|message|>
+    for token, segment in zip(parts[1::2], parts[2::2]):
+        if token == "<|channel|>":
+            channel = (segment.split() or [""])[0]
+        elif token == "<|message|>":
+            (analysis if channel == "analysis" else kept).append(segment)
+            channel = ""
+    return "".join(kept).strip() or "".join(analysis).strip()
 
 
 def _user_parts(user: str, content: list[dict] | None) -> Any:

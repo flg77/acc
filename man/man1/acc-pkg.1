@@ -64,11 +64,14 @@ skip the capability-validation gate (proposal 033 WS-A)
 .SS "install"
 install a .accpkg
 .PP
-\fBacc-pkg install\fR \fIpackage\fR [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-subject\fR \fISUBJECT\fR] [\fB\-\-allow\-unsigned\fR] [\fB\-\-attestations\fR \fIATTESTATIONS\fR] [\fB\-\-ec\-policy\fR \fIEC_POLICY\fR]
+\fBacc-pkg install\fR \fIpackage\fR [\fB\-\-plain\-http\fR] [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-subject\fR \fISUBJECT\fR] [\fB\-\-allow\-unsigned\fR] [\fB\-\-attestations\fR \fIATTESTATIONS\fR] [\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR] [\fB\-\-ec\-engine\fR \fI{yaml,rego}\fR] [\fB\-\-ec\-policy\fR \fIEC_POLICY\fR]
 .RS
 .TP
 \fIpackage\fR
-path to the .accpkg file
+path to the .accpkg file, or oci://<repo>@sha256:<digest>
+.TP
+\fB\-\-plain\-http\fR
+talk HTTP, not HTTPS, to the registry (local test registries)
 .TP
 \fB\-\-signature\fR \fISIGNATURE\fR
 path to detached signature (default: <pkg>.sig)
@@ -91,17 +94,26 @@ bypass signature verification (operator-explicit, audit-logged)
 \fB\-\-attestations\fR \fIATTESTATIONS\fR
 path to attestation bundle YAML (Stage 1.2)
 .TP
+\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR
+signed attestation (cosign bundle from `acc-pkg attest`); repeatable
+.TP
+\fB\-\-ec\-engine\fR \fI{yaml,rego}\fR
+judge attestations with the YAML checker (default) or the Rego policy via Conforma ec / opa (or set ACC_EC_ENGINE)
+.TP
 \fB\-\-ec\-policy\fR \fIEC_POLICY\fR
 path to Enterprise Contract policy YAML (default: /etc/acc/policy/enterprise-contract.yaml)
 .RE
 .SS "verify"
 verify a .accpkg signature without installing
 .PP
-\fBacc-pkg verify\fR \fIpackage\fR [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-subject\fR \fISUBJECT\fR] [\fB\-\-attestations\fR \fIATTESTATIONS\fR] [\fB\-\-ec\-policy\fR \fIEC_POLICY\fR]
+\fBacc-pkg verify\fR \fIpackage\fR [\fB\-\-plain\-http\fR] [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-subject\fR \fISUBJECT\fR] [\fB\-\-attestations\fR \fIATTESTATIONS\fR] [\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR] [\fB\-\-ec\-engine\fR \fI{yaml,rego}\fR] [\fB\-\-ec\-policy\fR \fIEC_POLICY\fR]
 .RS
 .TP
 \fIpackage\fR
-path to the .accpkg file
+path to the .accpkg file, or an oci:// reference
+.TP
+\fB\-\-plain\-http\fR
+talk HTTP, not HTTPS, to the registry (local test registries)
 .TP
 \fB\-\-signature\fR \fISIGNATURE\fR
 path to detached signature (default: <pkg>.sig; keypair mode)
@@ -121,8 +133,56 @@ OIDC subject regex (keyless mode)
 \fB\-\-attestations\fR \fIATTESTATIONS\fR
 path to attestation bundle YAML (Stage 1.2)
 .TP
+\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR
+signed attestation (cosign bundle from `acc-pkg attest`); repeatable
+.TP
+\fB\-\-ec\-engine\fR \fI{yaml,rego}\fR
+judge attestations with the YAML checker (default) or the Rego policy via Conforma ec / opa (or set ACC_EC_ENGINE)
+.TP
 \fB\-\-ec\-policy\fR \fIEC_POLICY\fR
 path to Enterprise Contract policy YAML (default: /etc/acc/policy/enterprise-contract.yaml)
+.RE
+.SS "push"
+push a .accpkg and its signature + attestations to an OCI registry
+.PP
+\fBacc-pkg push\fR \fIpackage\fR \fIref\fR [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR] [\fB\-\-allow\-unsigned\fR] [\fB\-\-plain\-http\fR]
+.RS
+.TP
+\fIpackage\fR
+path to the .accpkg file
+.TP
+\fIref\fR
+oci://<registry>/<repo>:<tag> or oci-layout://<dir>:<tag>
+.TP
+\fB\-\-signature\fR \fISIGNATURE\fR
+detached signature (default: <pkg>.sig)
+.TP
+\fB\-\-bundle\fR \fIBUNDLE\fR
+sigstore bundle (default: <pkg>.bundle)
+.TP
+\fB\-\-attestation\-bundle\fR \fIATTESTATION_BUNDLE\fR
+attestation to attach; repeatable (default: <pkg>.*.att.bundle)
+.TP
+\fB\-\-allow\-unsigned\fR
+push without a signature (development only)
+.TP
+\fB\-\-plain\-http\fR
+HTTP registry (local tests)
+.RE
+.SS "fetch"
+pull a package and its signature + attestations from an OCI registry
+.PP
+\fBacc-pkg fetch\fR \fIref\fR [\fB\-\-output\fR \fIOUTPUT\fR] [\fB\-\-plain\-http\fR]
+.RS
+.TP
+\fIref\fR
+oci://\[u2026] or oci-layout://\[u2026] (tag or @sha256:digest)
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIOUTPUT\fR
+directory to write into (default: cwd)
+.TP
+\fB\-\-plain\-http\fR
+HTTP registry (local tests)
 .RE
 .SS "inspect"
 pretty-print a package's manifest
@@ -146,6 +206,22 @@ path to an installed package directory
 report OIDC token + issuer readiness for publish
 .PP
 \fBacc-pkg login\fR
+.SS "trust"
+fetch the TUF trust root of a private Sigstore (RHTAS)
+.TP
+\fBacc-pkg trust init\fR [\fB\-\-catalog\fR \fICATALOG\fR] [\fB\-\-mirror\fR \fIMIRROR\fR] [\fB\-\-root\fR \fIROOT\fR]
+cosign initialize against a catalog's (or a given) TUF mirror
+.RS
+.TP
+\fB\-\-catalog\fR \fICATALOG\fR
+catalog id whose sigstore.tuf_mirror / tuf_root to use
+.TP
+\fB\-\-mirror\fR \fIMIRROR\fR
+TUF mirror URL (instead of --catalog)
+.TP
+\fB\-\-root\fR \fIROOT\fR
+initial root.json shipped out of band (with --mirror)
+.RE
 .SS "publish"
 sign (keyless or keypair) + upload a .accpkg to a catalog
 .PP
@@ -163,6 +239,30 @@ bearer token for the catalog endpoint (optional)
 .TP
 \fB\-\-issuer\fR \fIISSUER\fR
 OIDC issuer URL (default: public Sigstore)
+.TP
+\fB\-\-key\fR \fIKEY\fR
+cosign private key for keypair signing (else keyless; or set COSIGN_PRIVATE_KEY)
+.RE
+.SS "attest"
+sign an attestation (eval pass, smoke, ...) about a .accpkg
+.PP
+\fBacc-pkg attest\fR \fIpackage\fR \fB\-\-predicate\fR \fIPREDICATE\fR \fB\-\-type\fR \fIPREDICATE_TYPE\fR [\fB\-\-output\fR \fIOUTPUT\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-key\fR \fIKEY\fR]
+.RS
+.TP
+\fIpackage\fR
+path to the .accpkg (or any blob) the statement is about
+.TP
+\fB\-\-predicate\fR \fIPREDICATE\fR
+predicate JSON file
+.TP
+\fB\-\-type\fR \fIPREDICATE_TYPE\fR
+predicate type URI, or an ACC kind: eval_pass, cat_abc_smoke, build_provenance
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIOUTPUT\fR
+bundle path (default: <pkg>.<type>.att.bundle)
+.TP
+\fB\-\-issuer\fR \fIISSUER\fR
+OIDC issuer URL (keyless; default: public Sigstore)
 .TP
 \fB\-\-key\fR \fIKEY\fR
 cosign private key for keypair signing (else keyless; or set COSIGN_PRIVATE_KEY)
@@ -325,8 +425,22 @@ write here (default: rewrite the input)
 in-tree roles/ (default: the host layout)
 .RE
 .TP
-\fBacc-pkg bom verify\fR \fIbom\fR [\fB\-\-running\fR]
-check the BOM; --running recomputes every capability digest here
+\fBacc-pkg bom sign\fR \fIbom\fR [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR]
+sign the BOM file (writes <bom>.sig + <bom>.bundle)
+.RS
+.TP
+\fIbom\fR
+path to the AgentBOM yaml
+.TP
+\fB\-\-key\fR \fIKEY\fR
+cosign private key for keypair signing (else keyless; or set COSIGN_PRIVATE_KEY)
+.TP
+\fB\-\-issuer\fR \fIISSUER\fR
+OIDC issuer URL (keyless; default: public Sigstore)
+.RE
+.TP
+\fBacc-pkg bom verify\fR \fIbom\fR [\fB\-\-running\fR] [\fB\-\-signature\fR \fISIGNATURE\fR] [\fB\-\-bundle\fR \fIBUNDLE\fR] [\fB\-\-key\fR \fIKEY\fR] [\fB\-\-issuer\fR \fIISSUER\fR] [\fB\-\-subject\fR \fISUBJECT\fR] [\fB\-\-allow\-unsigned\fR]
+check the BOM's signature and pins; --running recomputes every capability digest here
 .RS
 .TP
 \fIbom\fR
@@ -334,6 +448,44 @@ path to the AgentBOM yaml
 .TP
 \fB\-\-running\fR
 recompute each pinned capability's sha256 on this host
+.TP
+\fB\-\-signature\fR \fISIGNATURE\fR
+detached signature (default: <bom>.sig)
+.TP
+\fB\-\-bundle\fR \fIBUNDLE\fR
+sigstore bundle (default: <bom>.bundle)
+.TP
+\fB\-\-key\fR \fIKEY\fR
+cosign public key the BOM must be signed with
+.TP
+\fB\-\-issuer\fR \fIISSUER\fR
+OIDC issuer the BOM signer must have (with --subject)
+.TP
+\fB\-\-subject\fR \fISUBJECT\fR
+OIDC subject regex the BOM signer must match
+.TP
+\fB\-\-allow\-unsigned\fR
+skip the BOM signature check (development only)
+.RE
+.TP
+\fBacc-pkg bom export\fR \fIbom\fR [\fB\-\-format\fR \fI{cyclonedx}\fR] [\fB\-\-spec\-version\fR \fI{1.5,1.6}\fR] [\fB\-\-models\fR \fIMODELS\fR] [\fB\-\-output\fR \fIOUTPUT\fR]
+write the BOM as a CycloneDX SBOM (models as machine-learning-model)
+.RS
+.TP
+\fIbom\fR
+path to the AgentBOM yaml
+.TP
+\fB\-\-format\fR \fI{cyclonedx}\fR
+output format
+.TP
+\fB\-\-spec\-version\fR \fI{1.5,1.6}\fR
+CycloneDX version (default 1.5, the lowest Trusted Profile Analyzer documents)
+.TP
+\fB\-\-models\fR \fIMODELS\fR
+models.yaml to resolve role models (default: the host's)
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIOUTPUT\fR
+write here (default: stdout)
 .RE
 .SH ENVIRONMENT
 .TP
@@ -349,6 +501,18 @@ The per-user catalog list (default \fB~/.acc/catalogs.yaml\fR).
 .B COSIGN_PRIVATE_KEY
 Private key for keypair signing in \fBpublish\fR when \fB\-\-key\fR is not given.
 .TP
+.B ACC_ORAS_BIN
+The \fBoras\fR binary for \fBpush\fR, \fBfetch\fR and \fBoci://\fR installs
+(default: \fBoras\fR on PATH).
+.TP
+.B ACC_SIGSTORE_HOME
+Where \fBtrust init\fR keeps one TUF cache per private Sigstore mirror
+(default \fB~/.acc/sigstore\fR).
+.TP
+.B ACC_EC_ENGINE
+\fByaml\fR (default) or \fBrego\fR: the engine \fBinstall\fR and \fBverify\fR
+judge attestations with when \fB\-\-ec\-engine\fR is not given.
+.TP
 .BR SIGSTORE_ID_TOKEN ", " SIGSTORE_OIDC_ISSUER
 The OIDC token and issuer for keyless signing; \fBacc\-pkg login\fR reports
 whether they are usable.
@@ -361,7 +525,12 @@ The installed packages and their registry.
 The catalogs \fBlist \-\-available\fR and the resolver read.
 .TP
 .I /etc/acc/policy/enterprise\-contract.yaml
-The default Enterprise Contract policy for \fBinstall\fR and \fBverify\fR.
+The default Enterprise Contract policy for \fBinstall\fR and \fBverify\fR
+(development: an empty attestation set is accepted).
+.TP
+.I /etc/acc/policy/enterprise\-contract.prod.yaml
+The production policy: only signed attestations about the package count
+(\fB\-\-attestation\-bundle\fR).
 .SH EXIT STATUS
 .TP
 .B 0
@@ -392,6 +561,13 @@ acc\-pkg validate ./my_role
 acc\-pkg build ./my_role \-o dist/my_role.accpkg
 acc\-pkg publish dist/my_role.accpkg \-\-catalog\-url https://catalog.example/
 acc\-pkg install dist/my_role.accpkg \-\-key cosign.pub
+acc\-pkg attest dist/my_role.accpkg \-\-type eval_pass \-\-predicate evals.json \-\-key cosign.key
+acc\-pkg bom sign bom.yaml \-\-key cosign.key
+acc\-pkg bom verify bom.yaml \-\-key cosign.pub
+acc\-pkg bom export bom.yaml \-o bom.cdx.json
+acc\-pkg push dist/my_role.accpkg oci://quay.io/acc/my_role:0.1.0
+acc\-pkg install oci://quay.io/acc/my_role@sha256:<digest> \-\-key cosign.pub
+acc\-pkg trust init \-\-catalog acc\-internal
 acc\-pkg list \-\-available
 acc\-pkg qf \-\-kind role coding_agent    # which package provides a role
 acc\-pkg qv                              # re-check every installed hash

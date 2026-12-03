@@ -6,7 +6,7 @@
 // oauth2-proxy and inside a Showroom tab — a hash survives all three, and gives
 // every page a URL that can be bookmarked or pasted.
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   FormSelect,
@@ -29,6 +29,7 @@ import {
   ToolbarItem,
 } from "@patternfly/react-core";
 import { useSnapshot } from "../state/snapshot";
+import { useBranding } from "../theme/branding";
 import { EnvironmentBar } from "./EnvironmentBar";
 import { useEnvironment } from "./EnvironmentContext";
 import { SECTIONS } from "./sections";
@@ -50,6 +51,9 @@ function SectionPage() {
 
   return (
     <>
+      <PageSection className="acc-section-head">
+        <p className="acc-eyebrow">{section.question}</p>
+      </PageSection>
       {tabs.length > 1 && (
         <PageSection type="tabs" aria-label={`${section.label} — screens`}>
           <Tabs
@@ -101,6 +105,9 @@ export function Shell({
   const { pathname } = useLocation();
   const { env, who } = useEnvironment();
   const { connected } = useSnapshot();
+  const { logo, refreshServer } = useBranding();
+  // Signed in by now: ask the server for the shared logo.
+  useEffect(refreshServer, [refreshServer]);
   const current = useMemo(
     () => SECTIONS.find((s) => pathname.split("/")[1] === s.path),
     [pathname],
@@ -112,8 +119,13 @@ export function Shell({
         <Masthead>
           <MastheadMain>
             <MastheadBrand>
-              <MastheadLogo component="a" href="#/overview">
-                ACC
+              <MastheadLogo component="a" href="#/overview" className="acc-brand">
+                {logo ? (
+                  <img className="acc-brand__logo" src={logo} alt="" />
+                ) : (
+                  <span className="acc-brand__mark" aria-hidden="true" />
+                )}
+                <span className="acc-brand__name">ACC</span>
               </MastheadLogo>
             </MastheadBrand>
           </MastheadMain>

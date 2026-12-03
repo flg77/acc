@@ -28,6 +28,7 @@ import { CatalogsPage } from "../pages/packages/Catalogs";
 import { MarketplacePage } from "../pages/packages/Marketplace";
 import { CredentialsPage } from "../pages/settings/Credentials";
 import { EvalsPage } from "../pages/settings/Evals";
+import { AppearancePage } from "../pages/settings/Appearance";
 import { ConflictsPage } from "../pages/knowledge/Conflicts";
 import { ContributionsPage } from "../pages/knowledge/Contributions";
 import { KnowledgeMapPage } from "../pages/knowledge/KnowledgeMap";
@@ -139,6 +140,7 @@ export const SECTIONS: Section[] = [
     tabs: [
       { key: "credentials", label: "Credentials", element: <CredentialsPage /> },
       { key: "evals", label: "Evals", element: <EvalsPage /> },
+      { key: "appearance", label: "Appearance", element: <AppearancePage /> },
       { key: "diagnostics", label: "Diagnostics", element: legacy(<Diagnostics />) },
       { key: "help", label: "Help", element: legacy(<Help />) },
     ],

@@ -119,6 +119,14 @@ def test_the_agent_image_builds_from_a_clean_clone():
     assert "COPY models.yaml.example /app/models.yaml" in text
 
 
+def test_the_agent_image_carries_the_a2a_extra():
+    """An AI Hub corpus sets ACC_A2A_PORT on every agent so AgentOps can read
+    the agent card; an image without aiohttp has no card to serve (bb3,
+    2026-11-06: every agent crash-looped)."""
+    text = (PRODUCTION / "Containerfile.agent-core").read_text(encoding="utf-8")
+    assert "['optional-dependencies']['a2a']" in text
+
+
 def test_a_dry_run_does_not_claim_it_verified_anything():
     """A log that says "built+verified" for a run that built nothing is a log
     that lies to whoever reads it next."""

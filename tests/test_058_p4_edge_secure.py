@@ -11,6 +11,7 @@ promptfoo on the golden prompts, garak as a release gate.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -143,6 +144,9 @@ def test_the_profile_attaches_mlflow(monkeypatch):
     fake = type("C", (), {"evals": type("E", (), {"mlflow_tracking_uri": "http://mlflow:5000"})()})()
     monkeypatch.setattr("acc.config.load_config", lambda *a, **k: fake)
     assert mlflow_runs._configured_uri() == "http://mlflow:5000"
+    # The configured URI must not leak into the process environment: every
+    # later test that saves a golden prompt would then call a real MLflow.
+    assert "ACC_MLFLOW_TRACKING_URI" not in os.environ
 
 
 def test_the_webgui_may_switch_promptfoo_but_not_the_garak_gate(monkeypatch):

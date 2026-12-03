@@ -229,3 +229,62 @@ async def test_retrieval_still_returns_at_most_top_k():
     rows = [_stored(f"e{i}", LOCAL_SCOPE) for i in range(20)]
     got = await _retrieve(core, rows, LOCAL_SCOPE)
     assert len(got) == 5
+
+
+# ---------------------------------------------------------------------------
+# An evaluation run is its own memory (`20261111-compat-eval-mode`)
+# ---------------------------------------------------------------------------
+#
+# lighthouse, 2026-11-10: the assistant answered an eval question with "Prior
+# episode similar...", and another with "Paris (see prior task at 15:59:48)".
+# One eval run had read another's episodes, so a second run could score
+# differently because the first had happened.
+
+
+def _eval(run, subject="inspect-evals"):
+    return {"requested_by": f"compat:{subject}", "requester_source": "compat_endpoint",
+            "requester_scope": f"eval:{run}"}
+
+
+def test_two_eval_runs_of_one_caller_do_not_share_a_memory():
+    assert scope_key(_eval("run-1")) != scope_key(_eval("run-2"))
+
+
+def test_one_eval_run_is_one_memory():
+    assert scope_key(_eval("run-1")) == scope_key(_eval("run-1"))
+
+
+def test_an_eval_run_is_apart_from_the_caller_s_ordinary_requests():
+    ordinary = {"requested_by": "compat:inspect-evals", "requester_source": "compat_endpoint"}
+    assert scope_key(_eval("run-1")) != scope_key(ordinary)
+    assert scope_key(ordinary) == "compat_endpoint@compat:inspect-evals"   # as it always was
+
+
+def test_two_callers_with_the_same_run_id_stay_apart():
+    assert scope_key(_eval("run-1", "a")) != scope_key(_eval("run-1", "b"))
+
+
+def test_an_eval_run_s_memory_is_still_the_compat_endpoint_s():
+    """The run suffix must not hide the surface: an isolated scope is never
+    distilled into a note every later prompt reads."""
+    from acc.memory_scope import is_distillable, source_of_scope
+
+    key = scope_key(_eval("gate-mini-20261111T0831Z"))
+    assert source_of_scope(key) == "compat_endpoint"
+    assert is_distillable(key) is False
+
+
+def test_only_an_eval_scope_narrows_an_isolated_surface():
+    """Regression: an isolated surface that stamps some other ``requester_scope``
+    keeps the key it had, so no existing memory is re-partitioned."""
+    webhook = {"requested_by": "webhook:ci", "requester_source": "webhook",
+               "requester_scope": "direct"}
+    assert scope_key(webhook) == "webhook@ci"
+    named = {**webhook, "requester_scope": "builds"}
+    assert scope_key(named) == "webhook@ci"
+
+
+def test_an_eval_scope_means_nothing_on_a_pooled_surface():
+    """A TUI operator's memory is pooled whatever the field says."""
+    tui = {"requested_by": "tui:alice", "requester_source": "tui", "requester_scope": "eval:x"}
+    assert scope_key(tui) == "tui"

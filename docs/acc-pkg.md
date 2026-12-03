@@ -151,8 +151,11 @@ registry).
 | `--signature` | Path to the detached signature (required) |
 | `--key` | Cosign public-key PEM (keypair mode) |
 | `--issuer` + `--subject` | OIDC issuer + subject regex (keyless mode) |
-| `--attestations` | Attestation bundle YAML (Stage 1.2) |
+| `--attestations` | Attestation bundle YAML (Stage 1.2) — unsigned claims |
+| `--attestation-bundle` | A signed attestation (cosign bundle from `acc-pkg attest`); repeatable. Its signature and subject are verified before the policy sees it |
 | `--ec-policy` | Enterprise Contract policy YAML (default `/etc/acc/policy/enterprise-contract.yaml`) |
+| `--ec-engine` | `yaml` (default) or `rego`: judge the attestations with the Rego policy via Conforma `ec` or `opa` (or set `ACC_EC_ENGINE`) |
+| `--plain-http` | With an `oci://` reference: plain-HTTP registry (local tests) |
 
 You must supply **either** `--key` **or** (`--issuer` + `--subject`).
 
@@ -168,8 +171,99 @@ installed. Re-installing identical `(name, version, content-hash)` is a no-op
 | `--key` | Cosign public-key PEM (keypair mode) |
 | `--issuer` + `--subject` | OIDC keyless verification |
 | `--allow-unsigned` | **Bypass** verification. Operator-explicit and **audit-logged at `WARNING`**. Pair with `ACC_ALLOW_UNSIGNED=1` for local dev installs from a `tier: self` catalog. |
-| `--attestations` | Attestation bundle YAML (Stage 1.2) |
+| `--attestations` | Attestation bundle YAML (Stage 1.2) — unsigned claims |
+| `--attestation-bundle` | A signed attestation (cosign bundle from `acc-pkg attest`); repeatable. Its signature and subject are verified before the policy sees it |
 | `--ec-policy` | Enterprise Contract policy YAML |
+| `--ec-engine` | `yaml` (default) or `rego` (see [The Rego policy](#the-rego-policy-proposal-066-step-8)) |
+| `--plain-http` | With an `oci://` reference: plain-HTTP registry (local tests) |
+
+`<pkg>` may be `oci://<repo>@sha256:<digest>`: the package, its signature and its
+attestations are pulled from the registry and checked exactly like a file. `install`
+refuses a tag; `verify` and `fetch` accept one.
+
+### Attestations and the two policies (proposal 066)
+
+Rows in an `--attestations` YAML file are claims anyone can write. A **signed**
+attestation is an in-toto statement about the package, signed with cosign:
+
+```bash
+acc-pkg attest dist/my_role.accpkg --type eval_pass     --predicate evals.json --key cosign.key        # or keyless: no --key
+# -> dist/my_role.accpkg.eval-pass-v1.att.bundle
+acc-pkg install dist/my_role.accpkg --key cosign.pub     --attestation-bundle dist/my_role.accpkg.eval-pass-v1.att.bundle     --attestation-bundle dist/my_role.accpkg.cat-abc-smoke-v1.att.bundle     --ec-policy /etc/acc/policy/enterprise-contract.prod.yaml
+```
+
+`--type` takes a predicate-type URI or an ACC kind (`eval_pass`, `cat_abc_smoke`,
+`build_provenance`). Each bundle is checked against the signer the policy names for its
+kind (default: the package's signer), and its subject must be **this** package; a
+genuine attestation about another package is refused.
+
+| Policy | Empty evidence | Unsigned rows | Use |
+|---|---|---|---|
+| `policy/enterprise-contract.yaml` | accepted | counted | development |
+| `policy/enterprise-contract.prod.yaml` | refused | reported, not counted | production |
+
+In keypair mode ACC verifies the DSSE envelope inside the bundle with `--key`, never
+the bundle itself: cosign 2.4 verifies a keypair attestation bundle against the public
+key embedded in it, which would accept any signer.
+
+### Packages in an OCI registry (proposal 066 step 5)
+
+```bash
+acc-pkg push dist/my_role.accpkg oci://quay.io/acc/my_role:0.1.0     # prints the digest
+acc-pkg fetch oci://quay.io/acc/my_role:0.1.0 -o ./got                # tag -> pinned digest
+acc-pkg install oci://quay.io/acc/my_role@sha256:<digest> --key cosign.pub
+```
+
+The package is an artifact of type `application/vnd.acc.pkg.v1+tar`. `push` attaches
+`<pkg>.sig` / `<pkg>.bundle` and every `<pkg>.*.att.bundle` next to it as **referrers**
+of that digest (`--attestation-bundle` to choose), and refuses an unsigned package
+unless `--allow-unsigned`. The registry is transport: trust still comes from the
+signature and the policy. `oci-layout://<dir>:<tag>` works the same on an OCI layout on
+disk (air gap, removable media). Needs `oras` (`ACC_ORAS_BIN`); registry login is
+`oras login`.
+
+A catalog lists the reference as `oci_ref` when the publisher uploads a
+`<pkg>.accpkg.oci` file holding `oci://<repo>@sha256:<digest>`. Catalog installs then
+pull from the registry when `oras` is present and require the tarball to hash to the
+index's `tarball_sha256`.
+
+### A private Sigstore — Trusted Artifact Signer (proposal 066 step 6)
+
+A catalog names its Sigstore instance in `catalogs.yaml`; empty means public Sigstore:
+
+```yaml
+catalogs:
+  - id: acc-internal
+    tier: trusted
+    mode: https
+    url: https://catalog.apps.example
+    required_signer: {issuer: https://keycloak.apps.example/realms/acc, subject_pattern: ".*"}
+    sigstore:
+      fulcio_url: https://fulcio.rhtas.apps.example
+      rekor_url: https://rekor.rhtas.apps.example
+      tuf_mirror: https://tuf.rhtas.apps.example
+      tuf_root: /etc/acc/sigstore/root.json      # shipped out of band
+```
+
+`acc-pkg trust init --catalog acc-internal` (or `--mirror <url> --root <file>`) runs
+`cosign initialize` into a TUF cache that belongs to that mirror
+(`~/.acc/sigstore/<hash>`, `ACC_SIGSTORE_HOME`); every keyless cosign call for the
+catalog then runs with `TUF_ROOT` there and the catalog's Rekor (and Fulcio, when
+signing). Keypair mode is unaffected. For commands that take a file rather than a
+catalog, export cosign's own variables as the RHTAS documentation describes
+(`COSIGN_FULCIO_URL`, `COSIGN_REKOR_URL`, `TUF_ROOT`).
+
+### The Rego policy (proposal 066 step 8)
+
+`acc/pkg/data/conforma/acc_attestations.rego` holds the attestation rules in Rego
+(`package main`, `deny` results with `code` and `msg`), so Conforma
+(`ec validate input`) in a pipeline and `acc-pkg install --ec-engine rego` judge a
+package the same way. The parameters still come from the YAML policy, as
+`data.rule_data`; there is one place that says what a package must carry. The Rego
+engine uses `ec` when it is on PATH, else `opa`; with neither it fails instead of
+passing. A golden set of 15 cases gives identical violations from the Python checker
+and `opa` (`tests/pkg/test_conforma.py`); `opa test acc/pkg/data/conforma` runs the
+Rego unit tests.
 
 ### `acc-pkg login` — report publish readiness
 
@@ -269,8 +363,8 @@ entire customized agentset to **exact `@scope/name@version`** packages from a si
 catalog — the reproducible, air-gap-installable backbone behind the `/new-agent`
 "launch your agent" flow.
 
-The A-BOM today is a **schema + verifier library** (resolution + signing-floor +
-deploy-target checks). The dedicated `acc-pkg` resolve verb, the `acc-deploy` adapters,
-and the operator `AgentBOM` CRD are declared **follow-ons** — they are *not* yet
-`acc-pkg` subcommands. See [`agent-bom-and-new-agent.md`](./agent-bom-and-new-agent.md)
+`acc-pkg bom resolve` pins every skill and MCP by digest (061), `acc-pkg bom sign`
+signs the BOM file, and `acc-pkg bom verify` checks that signature and, with
+`--running`, every pinned digest on this host (066). The `acc-deploy` adapters and the
+operator `AgentBOM` CRD are still declared **follow-ons**. See [`agent-bom-and-new-agent.md`](./agent-bom-and-new-agent.md)
 for the model and the onboarding flow.

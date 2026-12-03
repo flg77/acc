@@ -125,11 +125,11 @@ def test_cli_resolve_then_verify_running(host, capsys):
     bom = load_agent_bom(path)
     assert bom.spec.schema_version == 2
     assert {c.name for c in bom.spec.capabilities} == {"pkg_skill", "echo", "okf"}
-    assert main(["--quiet", "bom", "verify", str(path), "--running"]) == EXIT_OK
+    assert main(["--quiet", "bom", "verify", str(path), "--running", "--allow-unsigned"]) == EXIT_OK
 
     # Tamper with the built-in skill: verify --running names it and fails.
     (host / "skills" / "echo" / "skill.yaml").write_text("purpose: tampered\n", encoding="utf-8")
-    assert main(["--quiet", "bom", "verify", str(path), "--running"]) == EXIT_HASH_MISMATCH
+    assert main(["--quiet", "bom", "verify", str(path), "--running", "--allow-unsigned"]) == EXIT_HASH_MISMATCH
     err = capsys.readouterr().err
     assert "skill 'echo'" in err and "expected sha256" in err and "actual sha256" in err
 
@@ -145,5 +145,5 @@ def test_verify_running_flags_a_missing_capability(host):
 def test_cli_verify_without_pins_fails(host, capsys):
     path = host / "bom.yaml"
     path.write_text(yaml.safe_dump(_bom_doc()), encoding="utf-8")
-    assert main(["--quiet", "bom", "verify", str(path)]) == EXIT_HASH_MISMATCH
+    assert main(["--quiet", "bom", "verify", str(path), "--allow-unsigned"]) == EXIT_HASH_MISMATCH
     assert "acc-pkg bom resolve" in capsys.readouterr().err

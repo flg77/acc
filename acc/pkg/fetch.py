@@ -91,14 +91,49 @@ class FetchResult:
 # ---------------------------------------------------------------------------
 
 
+def _materialise_oci(
+    resolved: ResolvedPackage, dest_dir: Path
+) -> tuple[Path, Path | None, Path | None, list[Path]] | None:
+    """Pull an entry's ``oci_ref`` (066 step 5); None = use the URL/path instead.
+
+    The registry is transport only: the pulled tarball must hash to the
+    index's ``tarball_sha256``, and the signature is verified as usual.
+    """
+    from acc.pkg.oci import OciError, fetch as oci_fetch, is_oras_available  # noqa: PLC0415
+    from acc.pkg.verify import sha256_file  # noqa: PLC0415
+
+    entry = resolved.entry
+    if not entry.oci_ref:
+        return None
+    if not is_oras_available():
+        logger.info("fetch: %s has an oci_ref but oras is not installed; "
+                    "using the catalog URL", entry.name)
+        return None
+    try:
+        got = oci_fetch(entry.oci_ref, dest_dir / "oci")
+    except OciError as exc:
+        raise TarballDownloadFailed(f"OCI fetch of {entry.oci_ref} failed: {exc}") from exc
+    actual = sha256_file(got.package)
+    if actual != entry.tarball_sha256:
+        raise TarballDownloadFailed(
+            f"{entry.oci_ref}: tarball sha256 {actual[:12]}... does not match the "
+            f"catalog's {entry.tarball_sha256[:12]}..."
+        )
+    return got.package, got.signature, got.bundle, list(got.attestations)
+
+
 def _materialise(
     resolved: ResolvedPackage, dest_dir: Path
-) -> tuple[Path, Path | None, Path | None]:
+) -> tuple[Path, Path | None, Path | None, list[Path]]:
     """Place tarball + signature in ``dest_dir`` and return their paths.
 
     Signature path is ``None`` if the catalog entry doesn't supply
-    one (caller decides whether to refuse).
+    one (caller decides whether to refuse).  The last item lists signed
+    attestation bundles (only an OCI fetch brings any).
     """
+    from_oci = _materialise_oci(resolved, dest_dir)
+    if from_oci is not None:
+        return from_oci
     cat = resolved.catalog
     entry = resolved.entry
     name_safe = entry.name.replace("/", "__").replace("@", "")
@@ -151,7 +186,7 @@ def _materialise(
                 bundle_dest = dest_dir / (tarball_dest.name + ".bundle")
                 bundle_dest.write_bytes(bundle_src.read_bytes())
 
-    return tarball_dest, sig_dest, bundle_dest
+    return tarball_dest, sig_dest, bundle_dest, []
 
 
 def _download(url: str, dest: Path) -> None:
@@ -221,12 +256,13 @@ def fetch_and_install(
 
     with tempfile.TemporaryDirectory(prefix="acc-pkg-fetch-") as tmp:
         tmp_dir = Path(tmp)
-        tarball_path, sig_path, bundle_path = _materialise(resolved, tmp_dir)
+        tarball_path, sig_path, bundle_path, atts = _materialise(resolved, tmp_dir)
         install_result = _verify_and_install(
             resolved,
             tarball_path,
             sig_path,
             bundle_path,
+            attestation_bundles=atts,
             allow_unsigned=allow_unsigned,
             registry=registry,
         )
@@ -247,6 +283,7 @@ def _verify_and_install(
     *,
     allow_unsigned: bool,
     registry: Registry | None,
+    attestation_bundles: list[Path] | None = None,
 ) -> InstallResult:
     """Enforce the signing floor, then install the materialised tarball."""
     if allow_unsigned:
@@ -270,6 +307,8 @@ def _verify_and_install(
             sig_path,
             resolved.catalog.required_signer,
             bundle_path=bundle_path,
+            attestation_bundles=attestation_bundles or (),
+            sigstore=resolved.catalog.sigstore,
         )
 
     return _install(tarball_path, registry=registry)
@@ -361,7 +400,7 @@ def _install_closure(
     )
 
     with tempfile.TemporaryDirectory(prefix="acc-pkg-fetch-") as tmp:
-        tarball_path, sig_path, bundle_path = _materialise(resolved, Path(tmp))
+        tarball_path, sig_path, bundle_path, atts = _materialise(resolved, Path(tmp))
 
         # Install unsatisfied dependencies first (children before parent).
         manifest = read_manifest(tarball_path)
@@ -385,6 +424,7 @@ def _install_closure(
             bundle_path,
             allow_unsigned=allow_unsigned,
             registry=registry,
+            attestation_bundles=atts,
         )
 
     return FetchResult(install=install_result, resolved=resolved)

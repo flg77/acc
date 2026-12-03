@@ -144,6 +144,65 @@ def _payload_bytes(msg) -> bytes:
     return raw if isinstance(raw, (bytes, bytearray)) else b"{}"
 
 
+def _eval_approver(task_payload: dict) -> str:
+    """Who an evaluation run's policy decisions are recorded under:
+    ``eval-policy:<key subject>`` (the compat caller that asked for eval mode)."""
+    subject = str(task_payload.get("requester_subject") or "").strip()
+    return f"eval-policy:{subject or 'unknown'}"
+
+
+def _eval_carry(task_payload: dict) -> dict:
+    """The attribution an evaluation run's hand-off takes along, so the
+    specialist's turn and the review turn stay in the run's memory scope and
+    under the caller's ceiling."""
+    from acc.attribution import ATTRIBUTION_KEYS  # noqa: PLC0415
+
+    return {k: task_payload[k] for k in ATTRIBUTION_KEYS if task_payload.get(k) not in (None, "")}
+
+
+#: Surfaces whose hand-off keeps its requester in every operating mode
+#: (operator, 2026-11-13; `20261113-compat-key-attribution`).  A compat task
+#: belongs to an API key: without this the specialist's turn and the review
+#: turn ran unattributed, outside the key's memory scope and ceiling.  Every
+#: other surface's hand-off names no requester, as before.
+_HANDOVER_CARRY_SOURCES = frozenset({"compat_endpoint"})
+
+
+def _handover_carry(task_payload: dict) -> dict:
+    """The attribution a hand-off of *task_payload* takes along outside an
+    evaluation run: the requester of a compat task, nothing for any other."""
+    source = str(task_payload.get("requester_source") or "").strip().lower()
+    return _eval_carry(task_payload) if source in _HANDOVER_CARRY_SOURCES else {}
+
+
+def _settle_fields(dispatched: list, declined: list, review: Any) -> dict:
+    """What a TASK_COMPLETE says about its place in a delegated task.
+
+    ``proposals_executed``: the kinds this turn dispatched.  ``proposals_declined``:
+    what an evaluation run's policy declined.  ``review_of``: the hand-off a
+    review turn judged.  A key is present only when it has something to say.
+    """
+    fields: dict[str, Any] = {}
+    if dispatched:
+        fields["proposals_executed"] = [str(kind) for kind in dispatched]
+    if declined:
+        fields["proposals_declined"] = [
+            {
+                "kind": str(getattr(p, "kind", "") or ""),
+                "summary": str(getattr(p, "summary", "") or ""),
+                "reason": str((getattr(p, "params", None) or {}).get("declined_reason") or "eval_policy"),
+            }
+            for p in declined
+        ]
+    if isinstance(review, dict) and review.get("id"):
+        fields["review_of"] = {
+            "id": str(review["id"]),
+            "round": int(review.get("round") or 0),
+            "role": str(review.get("role") or ""),
+        }
+    return fields
+
+
 class _HeldProposals:
     """The proposals an approved plan held, shaped like a cognitive result so
     they take the normal execute path (vault 059)."""
@@ -1258,7 +1317,9 @@ class Agent:
         """
         executed = getattr(result, "assistant_proposals_executed", None) or []
         queued = getattr(result, "assistant_proposals_queued", None) or []
-        if not executed and not queued:
+        declined = getattr(result, "assistant_proposals_declined", None)
+        declined = declined if isinstance(declined, list) else []
+        if not executed and not queued and not declined:
             return
         # Lazy import: keeps the module fully importable on hosts
         # where ``acc.assistant_proposal`` hasn't been brought in yet.
@@ -1273,6 +1334,18 @@ class Agent:
             )
             return
 
+        # ---- A compat task's hand-off stays the key principal's ----
+        # Set on the proposal before anything holds it: a plan card, the
+        # approval cache and a parked hand-off all store ``to_payload()``, and
+        # the turn that later dispatches it has no requester to read (an
+        # approved plan re-enters here with the task id only).  A route that
+        # already carries one keeps it.
+        carry = _handover_carry(task_payload)
+        if carry:
+            for p in [*executed, *queued]:
+                if getattr(p, "kind", "") == "route" and not (p.params or {}).get("carry"):
+                    p.params = {**(p.params or {}), "carry": carry}
+
         # ---- 059: under ASK_ONCE the staffing proposals become ONE plan ----
         # card the operator confirms once (vault 059, `20261018-plan-card`).
         executed, queued = await Agent._hold_staffing_in_plan(
@@ -1285,8 +1358,29 @@ class Agent:
         # stays possible, a human is asked for it, and whoever claims the
         # approval will be an identity that may publish it.  Degrading to
         # "ask" beats degrading to "silently didn't happen".
+        from acc.operating_modes import MODE_EVAL as _MODE_EVAL  # noqa: PLC0415
+        from acc.operating_modes import normalise as _norm  # noqa: PLC0415
+        eval_mode = _norm(task_payload.get("operating_mode") or getattr(
+            getattr(self, "_active_role", None), "default_operating_mode", "AUTO")) == _MODE_EVAL
+        if eval_mode:
+            # ---- EVAL: nobody is asked.  A declined proposal is recorded
+            # and dropped; a hand-off that cannot go out fails the task at
+            # once instead of waiting for a person or a role that is not
+            # coming (`20261111-compat-eval-mode`).
+            for p in declined:
+                await self._record_eval_declined(p, task_payload)
+            executed = await self._eval_routes_that_can_go(executed, declined, task_payload)
+
         _deferred = [p for p in executed if not self._may_dispatch_proposal(getattr(p, "kind", ""))]
-        if _deferred:
+        if _deferred and eval_mode:
+            _defer_ids = {getattr(p, "proposal_id", "") for p in _deferred}
+            executed = [p for p in executed if getattr(p, "proposal_id", "") not in _defer_ids]
+            for p in _deferred:
+                await self._eval_route_failed(
+                    p, task_payload, "proposal_dispatch_failed",
+                    "this agent's identity may not publish the hand-off",
+                )
+        elif _deferred:
             _defer_ids = {getattr(p, "proposal_id", "") for p in _deferred}
             executed = [p for p in executed if getattr(p, "proposal_id", "") not in _defer_ids]
             queued = [*queued, *_deferred]
@@ -1322,8 +1416,14 @@ class Agent:
             await self._publish_handover_outcome("handover_parked", h)
 
         # ---- EXECUTE branch (AUTO / ACCEPT_EDITS auto-execute set) ----
+        dispatched: list[str] = []
         for p in executed:
             ok = False
+            if eval_mode:
+                # The review turn must still be an EVAL turn, and both it and
+                # the specialist's turn belong to the eval run's requester.
+                p.params = {**(p.params or {}), "operating_mode": _MODE_EVAL,
+                            "carry": _eval_carry(task_payload)}
             try:
                 ok = await dispatch_approved_proposal(
                     self.backends.signaling, p, self._redis,
@@ -1340,6 +1440,16 @@ class Agent:
             # 1.3 -- tracked, not asked: the row the operator reads in
             # Compliance history + the durable tracelog record.
             await self._record_auto_approved(p, task_payload, ok)
+            if ok:
+                dispatched.append(str(getattr(p, "kind", "")))
+            elif eval_mode:
+                await self._eval_route_failed(
+                    p, task_payload, "proposal_dispatch_failed", "the hand-off could not be published",
+                )
+        # What really went out: TASK_COMPLETE reports it (``proposals_executed``),
+        # so a caller can tell a reply that is the answer from one that
+        # started a delegation.
+        result.assistant_proposals_dispatched = dispatched
 
         # ---- QUEUE branch (ASK_PERMISSIONS + ACCEPT_EDITS-for-structural) ----
         if queued:
@@ -1571,6 +1681,11 @@ class Agent:
         }
         if block.get("operating_mode"):
             payload["operating_mode"] = block["operating_mode"]
+        if isinstance(block.get("carry"), dict):
+            # A carried hand-off (an evaluation run, a compat task): the
+            # review turn is attributed like the task it reviews.
+            for key, value in block["carry"].items():
+                payload.setdefault(key, value)
         return payload
 
     async def _act_on_review(self, result, data: dict) -> None:
@@ -1591,9 +1706,14 @@ class Agent:
             parse_verdict,
         )
 
+        from acc.operating_modes import MODE_EVAL  # noqa: PLC0415
+
         review = data.get("review") or {}
         cid = self.config.agent.collective_id
         rnd = int(review.get("round") or 0)
+        mode = _norm_mode(review.get("operating_mode") or data.get("operating_mode") or getattr(
+            getattr(self, "_active_role", None), "default_operating_mode", "AUTO"))
+        eval_mode = mode == MODE_EVAL
         verdict = parse_verdict(getattr(result, "output", "") or "")
         step = next_step(verdict, rnd, self._review_max_rounds())
         note = {
@@ -1620,12 +1740,11 @@ class Agent:
             return
 
         if step == NEXT_REFINE:
-            mode = _norm_mode(review.get("operating_mode") or data.get("operating_mode") or getattr(
-                getattr(self, "_active_role", None), "default_operating_mode", "AUTO"))
             route = AssistantProposal(
                 kind=PROPOSAL_ROUTE,
                 params={"target_role": note["role"], "review_round": rnd + 1,
-                        "critique": verdict.text, "operating_mode": mode},
+                        "critique": verdict.text, "operating_mode": mode,
+                        **({"carry": review["carry"]} if isinstance(review.get("carry"), dict) else {})},
                 summary=f"Refine with {note['role']} (round {rnd + 1})",
                 rationale=str(review.get("brief") or ""),
                 goal_text=str(review.get("goal") or ""),
@@ -1635,6 +1754,14 @@ class Agent:
             if decision == DISPATCH_EXECUTE and self._may_dispatch_proposal(route.kind):
                 ok = await dispatch_approved_proposal(self.backends.signaling, route, self._redis)
                 await self._record_auto_approved(route, data, ok)
+                if eval_mode and not ok:
+                    await self._eval_route_failed(
+                        route, data, "proposal_dispatch_failed", "the refinement could not be published")
+            elif eval_mode:
+                # Nobody to ask: a refinement that cannot go out ends the task.
+                await self._eval_route_failed(
+                    route, data, "proposal_dispatch_failed",
+                    "this agent's identity may not publish the refinement")
             elif decision in (DISPATCH_EXECUTE, DISPATCH_QUEUE):
                 await self._queue_assistant_proposal(route, cid)
             logger.info("review: refine %s with %s, round %d (%s)", note["proposal_id"], note["role"], rnd + 1, decision)
@@ -1649,7 +1776,9 @@ class Agent:
             why = "the assistant asked for a refinement without saying what to fix"
         else:
             why = verdict.text or "the assistant asked for a decision"
-        queue = self._oversight_queue
+        # EVAL: there is no one to escalate to.  The outcome below ends the
+        # task as refused, with the reason; the console is not asked.
+        queue = None if eval_mode else self._oversight_queue
         oversight_id = ""
         if queue is not None:
             try:
@@ -2051,9 +2180,11 @@ class Agent:
         is published: that signal drives ``_handle_decision`` on every agent
         and would dispatch the proposal a second time.
         """
-        from acc.operating_modes import normalise  # noqa: PLC0415
+        from acc.operating_modes import MODE_EVAL, normalise  # noqa: PLC0415
 
         mode = normalise(str(task_payload.get("operating_mode") or "AUTO"))
+        # An evaluation run's approvals name the caller whose run it was.
+        approver = _eval_approver(task_payload) if mode == MODE_EVAL else ""
         outcome = "dispatched" if ok else "dispatch_failed"
         oversight_id = ""
         queue = getattr(self, "_oversight_queue", None)
@@ -2066,6 +2197,7 @@ class Agent:
                     role_id="assistant",
                     policy=mode,
                     outcome=outcome,
+                    **({"approver": approver} if approver else {}),
                 )
             except Exception:
                 logger.exception(
@@ -2084,13 +2216,110 @@ class Agent:
             session_id = str(task_payload.get("session_id", "") or "") or task_id
             tracelog.log_oversight(
                 session_id, task_id=task_id, oversight_id=oversight_id,
-                status="AUTO_APPROVED", approver_id=f"policy:{mode}",
+                status="AUTO_APPROVED", approver_id=approver or f"policy:{mode}",
                 kind=p.kind, summary=p.summary, outcome=outcome,
                 proposal_id=p.proposal_id,
             )
         except Exception:  # noqa: BLE001 -- tracing never perturbs the loop
             logger.debug("assistant_proposal: tracelog oversight record failed",
                          exc_info=True)
+
+    # ------------------------------------------------------------------
+    # EVAL -- declined, dropped, failed (`20261111-compat-eval-mode`)
+    # ------------------------------------------------------------------
+
+    async def _publish_eval_outcome(self, trigger: str, p, task_payload: dict, **extra) -> None:
+        from acc.signals import subject_assistant_proposal  # noqa: PLC0415
+        params = getattr(p, "params", None) or {}
+        try:
+            await self.backends.signaling.publish(
+                subject_assistant_proposal(self.config.agent.collective_id),
+                {
+                    "signal_type": "ASSISTANT_PROPOSAL_OUTCOME",
+                    "trigger": trigger,
+                    "task_id": str(task_payload.get("task_id") or ""),
+                    "proposal_id": str(getattr(p, "proposal_id", "") or ""),
+                    "kind": str(getattr(p, "kind", "") or ""),
+                    "role": str(params.get("target_role") or params.get("role") or ""),
+                    "ts": time.time(),
+                    **extra,
+                },
+            )
+        except Exception:  # noqa: BLE001 -- a notice must not break the flow
+            logger.debug("eval: outcome publish failed (%s)", trigger, exc_info=True)
+
+    async def _record_eval_declined(self, p, task_payload: dict) -> None:
+        """Record a proposal an evaluation run's policy declined.
+
+        Two records, like an auto-approval: the ``eval_declined`` outcome on
+        the bus (the caller's result lists it) and a tracelog record.  No
+        oversight item: a declined proposal is not waiting for anyone.
+        """
+        approver = _eval_approver(task_payload)
+        reason = str((getattr(p, "params", None) or {}).get("declined_reason") or "eval_policy")
+        logger.info(
+            "eval: declined kind=%s id=%s (%s) for %s",
+            getattr(p, "kind", "?"), getattr(p, "proposal_id", "?"), reason, approver,
+        )
+        await self._publish_eval_outcome(
+            "eval_declined", p, task_payload,
+            summary=str(getattr(p, "summary", "") or ""), reason=reason, approver_id=approver,
+        )
+        task_id = str(task_payload.get("task_id", "") or "")
+        if not task_id:
+            return
+        try:
+            from acc import tracelog  # noqa: PLC0415
+
+            tracelog.log_oversight(
+                str(task_payload.get("session_id", "") or "") or task_id,
+                task_id=task_id, oversight_id="", status="DECLINED",
+                approver_id=approver, kind=p.kind, summary=p.summary,
+                outcome="eval_declined", proposal_id=p.proposal_id, reason=reason,
+            )
+        except Exception:  # noqa: BLE001 -- tracing never perturbs the loop
+            logger.debug("eval: tracelog declined record failed", exc_info=True)
+
+    async def _eval_route_failed(self, p, task_payload: dict, trigger: str, reason: str) -> None:
+        """A hand-off of an evaluation run that did not go out.  Said on the
+        bus with the task's id, so the caller's task fails within seconds
+        instead of waiting out its limit."""
+        logger.warning(
+            "eval: %s for hand-off %s of task %s: %s", trigger,
+            getattr(p, "proposal_id", "?"), task_payload.get("task_id", ""), reason,
+        )
+        await self._publish_eval_outcome(trigger, p, task_payload, reason=reason)
+
+    async def _eval_routes_that_can_go(self, executed: list, declined: list, task_payload: dict) -> list:
+        """Drop the hand-offs of an evaluation run whose role no agent holds.
+
+        Outside eval such a route waits for the spawn in the same reply
+        (:mod:`acc.handover`).  An eval declines the spawn, so the route
+        would go to a role nobody holds and the task would wait for ever.  A
+        role is known to be absent when the assistant asked to spawn it, or
+        when a fresh roster snapshot does not list it; no snapshot, or a stale
+        one, is not evidence, and the route goes out.
+        """
+        wanted = {
+            str((getattr(p, "params", None) or {}).get("role") or "")
+            for p in declined if getattr(p, "kind", "") == "spawn"
+        }
+        perception = getattr(getattr(self, "_cognitive_core", None), "_perception", None)
+        roster = getattr(perception, "roster", None)
+        # An empty roster is a failed snapshot, not an empty collective: the
+        # assistant asking is itself an agent in it.
+        if not isinstance(roster, dict) or not roster or getattr(perception, "stale_roster", False):
+            roster = None
+        keep = []
+        for p in executed:
+            role = str((getattr(p, "params", None) or {}).get("target_role") or "")
+            absent = getattr(p, "kind", "") == "route" and (
+                role in wanted or (roster is not None and not roster.get(role)))
+            if absent:
+                await self._eval_route_failed(p, task_payload, "handover_dropped", "not_staffed")
+            else:
+                keep.append(p)
+        return keep
 
     async def _notify_proposal_dispatch_failed(
         self,
@@ -2271,10 +2500,18 @@ class Agent:
             # tell which stored images a surviving session still names.
             refs = [str(r) for r in (data.get("attachments") or [])
                     if isinstance(r, str)]
+            # 064 (mobile API) -- the requester, so `sessions.index()` can say
+            # whose session this is.  Without it every live session reads as
+            # unattributed and "my sessions" is empty.
+            from acc.attribution import is_attributed  # noqa: PLC0415
+            requester = data.get("requested_by")
+            extra: dict = {"attachments": refs} if refs else {}
+            if is_attributed(requester):
+                extra["requested_by"] = str(requester).strip()
             tracelog.log_prompt_in(session_id, task_id=task_id, role=role,
                                    prompt=prompt, agent_id=agent_id,
                                    collective_id=collective_id, scope=scope,
-                                   **({"attachments": refs} if refs else {}))
+                                   **extra)
         except Exception:  # noqa: BLE001
             logger.debug("tracelog: prompt_in emit failed", exc_info=True)
 
@@ -2397,6 +2634,9 @@ class Agent:
             # Pack-role self-promote: re-poll real sources each tick while
             # awaiting our package; promote the moment it lands.
             self._maybe_promote_pending_pack()
+            # An agent that booted DORMANT had no role to serve over A2A;
+            # bring the server up on the first tick after its promotion.
+            await self._ensure_a2a_server()
 
             stress = (
                 self._cognitive_core.stress
@@ -2814,6 +3054,12 @@ class Agent:
             # proposal logs + continues; the main TASK_COMPLETE flow
             # never stalls on a dispatch hiccup.
             await self._handle_assistant_proposals(result, data, collective_id)
+            # What this turn set in motion, kept now: a tool-result turn
+            # below replaces ``result``, and TASK_COMPLETE must still say it.
+            _dispatched = getattr(result, "assistant_proposals_dispatched", None)
+            _dispatched = list(_dispatched) if isinstance(_dispatched, list) else []
+            _declined = getattr(result, "assistant_proposals_declined", None)
+            _declined = list(_declined) if isinstance(_declined, list) else []
             # Phase 4 -- a review turn's verdict: accept, refine, escalate.
             if isinstance(data.get("review"), dict):
                 await self._act_on_review(result, data)
@@ -3109,6 +3355,14 @@ class Agent:
                 complete_body["handover_block"] = _hblock
                 complete_body["role"] = self.config.agent.role
                 complete_body["notes_for_assistant"] = _hnotes
+            # `20261111-compat-eval-mode` -- a delegated task completes several
+            # times under one id.  Say which completion this is, so a caller
+            # that wants ONE answer can settle on the outcome
+            # (acc.channels.settler): the proposal kinds this turn dispatched,
+            # what an eval's policy declined, and the hand-off a review turn
+            # judged.  Each is absent when empty, so every other completion
+            # is the body it always was.
+            complete_body.update(_settle_fields(_dispatched, _declined, data.get("review")))
             complete_payload = json.dumps(complete_body).encode()
             await self.backends.signaling.publish(
                 subject_task_complete(collective_id), complete_payload
@@ -5060,12 +5314,19 @@ class Agent:
     async def _send_notes_to_assistant(self, block: dict, notes: list[str], data: dict) -> int:
         """Phase 4 -- a specialist's notes, as lessons meant for exactly the
         assistant that handed it the task (``target_agent_id``), so they reach
-        its memory under the specialist's attribution.  Best-effort."""
+        its memory under the specialist's attribution.  Best-effort.
+
+        Each lesson takes the scope and the ceiling of the task the notes
+        were written for (*data*).  A hand-off that names no requester is
+        unattributed, so its notes stay in ``local``; a carried one (a compat
+        task, an evaluation run) keeps its notes in the requester's scope,
+        where the review turn reads them and the assistant adopts them."""
         if not self._peer_lessons_enabled():
             return 0
         try:
             from acc.identity import ceiling_of as _ceiling_of  # noqa: PLC0415
             from acc.lessons import Lesson  # noqa: PLC0415
+            from acc.memory_scope import scope_key as _scope_key  # noqa: PLC0415
         except Exception:  # noqa: BLE001
             return 0
         cid = self.config.agent.collective_id
@@ -5077,6 +5338,7 @@ class Agent:
                     from_agent=self.agent_id,
                     role_label=self.config.agent.role,
                     kind="note",
+                    scope=_scope_key(data),
                     ceiling=_ceiling_of(data),
                     trigger=f"hand-off {str(block.get('id', ''))[:8]} from {block.get('origin_agent', '')}",
                     summary=note,
@@ -6324,6 +6586,9 @@ class Agent:
             logger.info("a2a: ACC_A2A_PORT set but no CognitiveCore / active role; skipping")
             return None
         try:
+            # build_app/start_server import aiohttp lazily, so importing the
+            # module proves nothing; probe the extra itself.
+            import aiohttp.web  # noqa: F401, PLC0415
             from acc.a2a.server import build_app, start_server  # noqa: PLC0415
         except ImportError as exc:
             logger.warning(
@@ -6344,6 +6609,27 @@ class Agent:
         runner = await start_server(app, host, port)
         return runner
 
+    async def _ensure_a2a_server(self) -> None:
+        """Start the A2A server once the agent has a role to serve.
+
+        :meth:`run` tries at boot.  An agent that booted DORMANT -- a pack role
+        awaiting its package, a pool worker awaiting ROLE_ASSIGN -- had nothing
+        to serve then, and nothing tried again: on bb3 (2026-11-10) five pack
+        personas of an RHOAI AI Hub corpus ran ACTIVE with no agent card.  The
+        heartbeat calls this every tick, so the server comes up on the first
+        tick after the promotion.  One attempt per process: a no-op once it
+        was tried with a role, and while the agent is still dormant.
+        """
+        if getattr(self, "_a2a_attempted", False):
+            return
+        if self._cognitive_core is None or self._active_role is None:
+            return
+        self._a2a_attempted = True
+        try:
+            self._a2a_runner = await self._maybe_start_a2a_server()
+        except Exception:  # noqa: BLE001
+            logger.exception("a2a: server did not start; the agent runs without an agent card")
+
     async def run(self) -> None:
         """Start the full agent lifecycle with all concurrent loops."""
         logging.basicConfig(
@@ -6351,7 +6637,10 @@ class Agent:
             format="%(asctime)s %(levelname)s %(name)s %(message)s",
         )
         await self.backends.signaling.connect()
-        a2a_runner = await self._maybe_start_a2a_server()
+        self._a2a_runner = await self._maybe_start_a2a_server()
+        # Tried with a role: done.  Still dormant: the heartbeat tries again
+        # after the promotion (_ensure_a2a_server).
+        self._a2a_attempted = self._cognitive_core is not None and self._active_role is not None
         try:
             await self._register()
             # Proposal 20260530-role-proposal-assistant-agent-of-agents Phase 1 —
@@ -6439,9 +6728,9 @@ class Agent:
         finally:
             self.state = STATE_DRAINING
             logger.info("DRAINING: agent_id=%s", self.agent_id)
-            if a2a_runner is not None:
+            if self._a2a_runner is not None:
                 try:
-                    await a2a_runner.cleanup()
+                    await self._a2a_runner.cleanup()
                 except Exception:  # noqa: BLE001
                     logger.exception("a2a: runner cleanup failed")
             await self.backends.signaling.close()

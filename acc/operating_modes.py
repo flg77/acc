@@ -50,6 +50,13 @@ MODE_ASK_PERMISSIONS: Final[str] = "ASK_PERMISSIONS"
 #: mission card; once it is allowed, the thread's in-scope calls run without
 #: asking again (:mod:`acc.mission`).  Gates exactly like AUTO otherwise.
 MODE_ASK_ONCE: Final[str] = "ASK_ONCE"
+#: An evaluation run through the compat endpoint (``"acc": {"mode": "eval"}``,
+#: allowlisted key subjects only).  Nobody is there to ask, so the assistant's
+#: hand-off executes and every other proposal is declined and recorded
+#: (:func:`acc.assistant_proposal.decide_dispatch`).  Capability calls gate
+#: exactly like AUTO.  It is not in :data:`ALL_MODES` and has no label: those
+#: are what the surfaces offer an operator, and no surface offers this one.
+MODE_EVAL: Final[str] = "EVAL"
 
 ALL_MODES: Final[tuple[str, ...]] = (
     MODE_AUTO,
@@ -87,7 +94,7 @@ def normalise(mode: str | None) -> str:
     if not mode:
         return MODE_AUTO
     candidate = str(mode).strip().upper()
-    if candidate in ALL_MODES:
+    if candidate in ALL_MODES or candidate == MODE_EVAL:
         return candidate
     return MODE_AUTO
 
@@ -320,6 +327,6 @@ def should_gate_invocation(
     if mode == MODE_ACCEPT_EDITS:
         return is_write_action(kind, target) or critical or bool(categories)
     # PLAN never reaches this — dispatch is skipped before the call.
-    # AUTO and ASK_ONCE: CRITICAL, plus the two gate categories (1.2).  Under
-    # ASK_ONCE a mission then answers the gate (acc.mission).
+    # AUTO, ASK_ONCE and EVAL: CRITICAL, plus the two gate categories (1.2).
+    # Under ASK_ONCE a mission then answers the gate (acc.mission).
     return critical or bool(categories)

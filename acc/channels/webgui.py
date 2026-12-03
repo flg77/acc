@@ -28,6 +28,8 @@ class WebPromptChannel(TUIPromptChannel):
         collective_id: the collective the prompt targets.
         from_agent: stamped onto TASK_ASSIGN for the audit trail —
             ``webgui:<operator>`` once auth (PR-5) supplies the human id.
+        attribution: a requester resolved by the caller, used as given when
+            there is no web session *user* (see the constructor).
     """
 
     channel_id = "webgui"
@@ -40,12 +42,16 @@ class WebPromptChannel(TUIPromptChannel):
         from_agent: str = "webgui:operator",
         user: str = "",
         role: str = "",
+        attribution: "dict | None" = None,
     ) -> None:
         # HG-40.1b item 4 -- the web session's user is the requester (until
         # v0.14.2 the inherited TUI attribution stamped the server process's
         # OS user on every web prompt).  ``requester_source`` stays ``webgui``
         # so the memory scope policy for the surface applies.
-        attribution = None
+        #
+        # ``attribution`` is for a caller that is not a web session and has
+        # already resolved its requester: the compat endpoint passes the key
+        # principal's.  A web session never passes it.
         if user:
             from acc.identity import from_web  # noqa: PLC0415
             p = from_web(user, role or "viewer")

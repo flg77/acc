@@ -57,9 +57,18 @@ def handover_block(
     brief: str,
     round_: int = 0,
     operating_mode: str = "",
+    carry: dict | None = None,
 ) -> dict:
-    """The context a route carries out and the completion carries back."""
-    return {
+    """The context a route carries out and the completion carries back.
+
+    *carry* is the requester's attribution, taken along only for an
+    evaluation run (``acc.operating_modes.MODE_EVAL``) and for a compat
+    endpoint task in any mode: the specialist's turn and the assistant's
+    review turn are then attributed like the task they belong to.  Only
+    attribution keys are kept, and the key is absent when there is nothing
+    to carry, so every other hand-off's block is unchanged.
+    """
+    block = {
         "id": handover_id,
         "origin_agent": origin_agent,
         "role": role,
@@ -69,6 +78,13 @@ def handover_block(
         "brief": str(brief or "")[:MAX_BRIEF_CHARS],
         "operating_mode": operating_mode,
     }
+    if isinstance(carry, dict):
+        from acc.attribution import ATTRIBUTION_KEYS  # noqa: PLC0415
+
+        kept = {k: carry[k] for k in ATTRIBUTION_KEYS if carry.get(k) not in (None, "")}
+        if kept:
+            block["carry"] = kept
+    return block
 
 
 def handover_content(block: dict, critique: str = "") -> str:

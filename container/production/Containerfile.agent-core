@@ -58,6 +58,15 @@ print('Installing pip dependencies:', deps);\
 subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir'] + deps, check=True)\
 "
 
+# ── A2A extra (aiohttp) ───────────────────────────────────────────────────
+# The operator sets ACC_A2A_PORT on every agent of an RHOAI AI Hub corpus so
+# AgentOps can read the agent card; without aiohttp that agent has no card.
+# Small, so always installed. Versions from pyproject's [a2a] extra.
+RUN python3 -c "import tomllib, subprocess, sys; \
+deps = tomllib.load(open('/app/pyproject.toml','rb'))['project']['optional-dependencies']['a2a']; \
+print('Installing a2a extra:', deps); \
+subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir'] + deps, check=True)"
+
 # ── Bake embedding model (offline startup) ────────────────────────────────
 ENV SENTENCE_TRANSFORMERS_HOME=/app/models \
     TRANSFORMERS_CACHE=/app/models

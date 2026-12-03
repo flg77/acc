@@ -12,9 +12,10 @@ This module wraps two cosign-binary operations:
   to the OIDC identity, then writes the signature + cert to disk
   and records the event in Rekor (the public transparency log).
 
-* ``cosign attest-blob --predicate <file> --type <slsa|custom> ...``
-  (deferred to 1.3b once Konflux pipeline lands) — attaches an
-  attestation (SLSA provenance, eval-pass, etc.) to the same blob.
+* ``cosign attest-blob --predicate <file> --type <predicateType> --bundle ...``
+  (:func:`attest_blob`, proposal 066 step 2) — signs an in-toto statement
+  whose subject is the blob (eval pass, Cat-A/B/C smoke, ...) and writes it
+  as a cosign bundle that ``acc-pkg install --attestation-bundle`` verifies.
 
 The OIDC token discovery follows cosign's convention:
 
@@ -48,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from acc.pkg.sigstore import SigstoreEndpoints
 from acc.pkg.verify import COSIGN_BIN_ENV, COSIGN_DEFAULT_BIN
 
 logger = logging.getLogger("acc.pkg.publish")
@@ -94,6 +96,7 @@ class SignArtefacts:
     signature_path: Path
     certificate_path: Optional[Path]
     rekor_log_index: Optional[int] = None
+    bundle_path: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -157,8 +160,13 @@ def sign_blob(
     oidc_issuer: str = "https://oauth2.sigstore.dev/auth",
     identity_token: Optional[str] = None,
     key_path: Optional[str] = None,
+    bundle_path: Optional[Path] = None,
+    sigstore: Optional[SigstoreEndpoints] = None,
 ) -> SignArtefacts:
     """Sign ``tarball_path`` and return the artefact paths.
+
+    ``bundle_path`` also writes a cosign bundle (signature + cert + Rekor
+    entry in keyless mode), which keyless verification needs.
 
     Two modes, mirroring :func:`acc.pkg.verify.verify`:
 
@@ -184,6 +192,8 @@ def sign_blob(
     key_path
         cosign **private** key PEM for keypair mode.  Falls back to the
         ``COSIGN_PRIVATE_KEY`` env var; when neither is set, keyless is used.
+    sigstore
+        A private Sigstore (RHTAS) for keyless mode; ``None`` = public.
     """
     tarball_path = tarball_path.resolve()
     if not tarball_path.is_file():
@@ -198,7 +208,7 @@ def sign_blob(
 
     key = (key_path or os.environ.get("COSIGN_PRIVATE_KEY", "").strip()) or None
     if key:
-        return _sign_blob_keypair(cosign, tarball_path, sig_path, key)
+        return _sign_blob_keypair(cosign, tarball_path, sig_path, key, bundle_path)
     issuer = os.environ.get("SIGSTORE_OIDC_ISSUER", "").strip() or oidc_issuer
     cmd = [
         cosign, "sign-blob",
@@ -207,17 +217,23 @@ def sign_blob(
         "--output-signature", str(sig_path),
         "--output-certificate", str(cert_path),
     ]
+    env = None
+    if sigstore is not None:
+        cmd += sigstore.sign_args()
+        env = {**os.environ, **sigstore.env()}
     if identity_token:
         # cosign's --identity-token flag accepts the JWT directly OR
         # the shell-expanded form ``${ACTIONS_TOKEN}`` (which it
         # resolves itself when ACTIONS_ID_TOKEN_REQUEST_URL is set).
         cmd += ["--identity-token", identity_token]
+    if bundle_path is not None:
+        cmd += ["--bundle", str(bundle_path)]
     cmd += [str(tarball_path)]
 
     logger.debug("publish: running %s", " ".join(cmd))
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=False,
+            cmd, capture_output=True, text=True, check=False, env=env,
         )
     except OSError as exc:
         raise PublishError(f"failed to exec cosign: {exc}") from exc
@@ -246,11 +262,13 @@ def sign_blob(
         signature_path=sig_path,
         certificate_path=cert_path,
         rekor_log_index=log_index,
+        bundle_path=bundle_path,
     )
 
 
 def _sign_blob_keypair(
-    cosign: str, tarball_path: Path, sig_path: Path, key: str
+    cosign: str, tarball_path: Path, sig_path: Path, key: str,
+    bundle_path: Optional[Path] = None,
 ) -> SignArtefacts:
     """``cosign sign-blob --key`` (keypair mode) — no Fulcio cert, no Rekor.
 
@@ -265,8 +283,10 @@ def _sign_blob_keypair(
         "--key", key,
         "--tlog-upload=false",
         "--output-signature", str(sig_path),
-        str(tarball_path),
     ]
+    if bundle_path is not None:
+        cmd += ["--bundle", str(bundle_path)]
+    cmd += [str(tarball_path)]
     logger.debug("publish: running %s", " ".join(cmd))
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -285,7 +305,85 @@ def _sign_blob_keypair(
         signature_path=sig_path,
         certificate_path=None,
         rekor_log_index=None,
+        bundle_path=bundle_path,
     )
+
+
+# ---------------------------------------------------------------------------
+# attest_blob — a signed in-toto statement about the blob (proposal 066)
+# ---------------------------------------------------------------------------
+
+
+def attest_blob(
+    blob_path: Path,
+    predicate_path: Path,
+    predicate_type: str,
+    *,
+    output_path: Optional[Path] = None,
+    oidc_issuer: str = "https://oauth2.sigstore.dev/auth",
+    identity_token: Optional[str] = None,
+    key_path: Optional[str] = None,
+    sigstore: Optional[SigstoreEndpoints] = None,
+) -> Path:
+    """Sign ``predicate_path`` as an in-toto statement about ``blob_path``.
+
+    The statement's subject is the blob's sha256; the result is a cosign
+    bundle (default ``<blob>.<last predicate-type segment>.att.bundle``) that
+    :func:`acc.pkg.verify.verify_attestation` checks.  Keypair mode (``key_path``
+    or ``COSIGN_PRIVATE_KEY``) skips the transparency log like
+    :func:`sign_blob`; keyless mode goes through Fulcio + Rekor.
+    """
+    blob_path = Path(blob_path).resolve()
+    predicate_path = Path(predicate_path).resolve()
+    if not blob_path.is_file():
+        raise PublishError(f"blob not found: {blob_path}")
+    if not predicate_path.is_file():
+        raise PublishError(f"predicate not found: {predicate_path}")
+    if not predicate_type.strip():
+        raise PublishError("a predicate type is required")
+    if output_path is None:
+        tail = [seg for seg in predicate_type.rstrip("/").split("/") if seg]
+        label = "-".join(tail[-2:]) if len(tail) >= 2 else "attestation"
+        output_path = blob_path.parent / f"{blob_path.name}.{label}.att.bundle"
+    output_path = Path(output_path).resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cosign = _cosign_bin()
+    cmd = [
+        cosign, "attest-blob", "--yes",
+        "--predicate", str(predicate_path),
+        "--type", predicate_type,
+        "--bundle", str(output_path),
+    ]
+    key = (key_path or os.environ.get("COSIGN_PRIVATE_KEY", "").strip()) or None
+    env = None
+    if key:
+        if not Path(key).is_file():
+            raise PublishError(f"keypair signing key not found: {key}")
+        cmd += ["--key", key, "--tlog-upload=false"]
+    else:
+        issuer = os.environ.get("SIGSTORE_OIDC_ISSUER", "").strip() or oidc_issuer
+        cmd += ["--oidc-issuer", issuer]
+        if identity_token:
+            cmd += ["--identity-token", identity_token]
+        if sigstore is not None:
+            cmd += sigstore.sign_args()
+            env = {**os.environ, **sigstore.env()}
+    cmd += [str(blob_path)]
+
+    logger.debug("publish: running %s", " ".join(cmd))
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+    except OSError as exc:
+        raise PublishError(f"failed to exec cosign: {exc}") from exc
+    if result.returncode != 0:
+        raise CosignSignFailed(
+            f"cosign attest-blob failed (rc={result.returncode})",
+            cosign_stderr=result.stderr,
+        )
+    logger.info("publish: attested %s as %s -> %s",
+                blob_path.name, predicate_type, output_path.name)
+    return output_path
 
 
 # ---------------------------------------------------------------------------
@@ -400,6 +498,7 @@ __all__ = [
     "PublishResult",
     "resolve_oidc_token",
     "sign_blob",
+    "attest_blob",
     "publish",
     "login_hint",
 ]

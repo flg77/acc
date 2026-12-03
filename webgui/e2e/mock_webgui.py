@@ -9,6 +9,7 @@ reproducible without the operator's own bb3/lighthouse access.
 """
 import copy
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -61,7 +62,35 @@ if MODE == "cluster":
     objects["accpackageinstalls"][0]["status"]["phase"] = "Installed"
     t._API.objects = objects
     t._API.refuse = {}
-    server = ThreadingHTTPServer(("127.0.0.1", 0), t._API)
+
+    # The branding ConfigMap the web GUI reads and merge-patches (the shared logo).
+    BRANDING_CM = f"/api/v1/namespaces/{t.NS}/configmaps/acc-webgui-branding"
+    branding_data: dict = {}
+
+    class _ClusterAPI(t._API):
+        def _json(self, code, body):
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self):  # noqa: N802
+            if self.path != BRANDING_CM:
+                return super().do_GET()
+            self._json(200, {"data": dict(branding_data)})
+
+        def do_PATCH(self):  # noqa: N802
+            if self.path != BRANDING_CM:
+                return self._json(404, {"code": 404})
+            patch = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            for key, value in (patch.get("data") or {}).items():
+                if value is None:
+                    branding_data.pop(key, None)
+                else:
+                    branding_data[key] = value
+            self._json(200, {"data": dict(branding_data)})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ClusterAPI)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     sa = work / "sa"
     sa.mkdir()
@@ -72,6 +101,7 @@ if MODE == "cluster":
         "ACC_KUBERNETES_API": f"http://127.0.0.1:{server.server_address[1]}",
         "ACC_DEPLOY_MODE": "rhoai",
         "ACC_CORPUS_NAME": "mortgage-agents-corpus",
+        "ACC_WEBGUI_BRANDING_CONFIGMAP": "acc-webgui-branding",
     })
     AGENTS = {
         "a1": {"role": "mortgage_underwriter", "llm_model": "gpt-oss-120b", "state": "ACTIVE",

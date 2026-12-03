@@ -47,6 +47,8 @@ from typing import Iterator, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from acc.pkg.sigstore import SigstoreEndpoints
+
 logger = logging.getLogger("acc.pkg.catalog")
 
 
@@ -142,6 +144,9 @@ class Catalog(BaseModel):
     priority: int = 100
     url: str = ""
     path: str = ""
+    # A private Sigstore (RHTAS) this catalog's keyless signers use (066 step 6).
+    # Empty = public Sigstore.
+    sigstore: SigstoreEndpoints = Field(default_factory=SigstoreEndpoints)
 
     @model_validator(mode="after")
     def _check_mode_url_path(self) -> "Catalog":
@@ -201,6 +206,10 @@ class CatalogIndexEntry(BaseModel):
     # still uses the detached signature today (acc-spearhead#92).
     bundle_url: str = ""              # https mode
     bundle_path: str = ""             # file mode
+    # oci://<repo>@sha256:<digest> (066 step 5).  When set and oras is
+    # available, the package, signature and attestations are pulled from the
+    # registry; the tarball must still hash to tarball_sha256.
+    oci_ref: str = ""
 
 
 class ResolvedPackage(BaseModel):

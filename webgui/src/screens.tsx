@@ -539,10 +539,24 @@ export function RoleEditor() {
   const [mdText, setMdText] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pageSize, setPageSize] = useState(10);
+  // Load failures belong to the picker, not the edit card (which is hidden
+  // until a role is open) — otherwise a failed fetch looks like no roles.
+  const [listError, setListError] = useState("");
+  const [loaded, setLoaded] = useState(false);
 
   const loadList = () => {
-    listRoles().then(setRoles).catch((e) => setStatus(String(e)));
-    fetchRoleAuthoring().then(setAuthoring).catch(() => {});
+    listRoles()
+      .then((r) => {
+        setRoles(r);
+        setListError("");
+      })
+      .catch((e) => setListError(`error loading roles: ${e}`))
+      .finally(() => setLoaded(true));
+    fetchRoleAuthoring()
+      .then(setAuthoring)
+      .catch((e) => setListError((prev) => prev || `error loading authoring state: ${e}`));
   };
   useEffect(() => {
     loadList();
@@ -607,20 +621,33 @@ export function RoleEditor() {
     (creating ? newId.trim().length > 0 : !!selected);
   const canCreate = !!authoring?.writable;
 
+  const q = query.trim().toLowerCase();
+  const matches = q
+    ? roles.filter(
+        (r) => r.role_id.toLowerCase().includes(q) || r.source.toLowerCase().includes(q),
+      )
+    : roles;
+  const shown = matches.slice(0, pageSize);
+
   return (
     <>
       <Card title="Roles">
         <div className="oversight-row">
+          <input
+            type="search"
+            placeholder="Search roles…"
+            aria-label="Search roles"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
           <select
-            value={selected}
-            onChange={(e) => e.target.value && open(e.target.value)}
+            aria-label="Roles shown"
+            value={pageSize}
+            onChange={(e) => setPageSize(Number(e.target.value))}
           >
-            <option value="">— select a role to edit —</option>
-            {roles.map((r) => (
-              <option key={r.role_id} value={r.role_id}>
-                {r.role_id}
-                {r.has_md ? " ✎" : ""}
-                {r.writable ? "" : ` (read-only · ${r.source})`}
+            {[10, 20, 30].map((n) => (
+              <option key={n} value={n}>
+                show {n}
               </option>
             ))}
           </select>
@@ -632,6 +659,46 @@ export function RoleEditor() {
             New role
           </button>
         </div>
+        {listError && <p className="status">{listError}</p>}
+        {shown.length > 0 && (
+          <table className="data">
+            <thead>
+              <tr>
+                <th>role</th>
+                <th>source</th>
+                <th>role.md</th>
+                <th>access</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr
+                  key={r.role_id}
+                  onClick={() => open(r.role_id)}
+                  style={{
+                    cursor: "pointer",
+                    fontWeight: r.role_id === selected ? 600 : undefined,
+                  }}
+                >
+                  <td>{r.role_id}</td>
+                  <td>{r.source}</td>
+                  <td>{r.has_md ? "✎" : ""}</td>
+                  <td>{r.writable ? "writable" : "read-only"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {loaded && !listError && (
+          <p className="hint">
+            {roles.length === 0
+              ? `no roles found${authoring ? ` under ${authoring.roles_root}` : ""}`
+              : matches.length === 0
+                ? `no role matches "${query}"`
+                : `showing ${shown.length} of ${matches.length}` +
+                  (matches.length > shown.length ? " — refine the search to narrow it" : "")}
+          </p>
+        )}
         {authoring && !authoring.writable && (
           <p className="hint">new roles cannot be created here: {authoring.write_block_reason}</p>
         )}

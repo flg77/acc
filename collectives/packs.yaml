@@ -61,6 +61,23 @@ packs:
   - observer
   - orchestrator
   - reviewer
+  # Sources + the collective.cyber-defense.yaml preset live in
+  # acc-ecosystem-spearhead, so `--refresh-packs` never sees this pack either.
+  # Recorded by hand so the role->pack map knows the 13 task-force roles.
+  '@acc/cyber-defense-roles':
+  - adversary_emulation_engineer
+  - appsec_engineer
+  - deception_engineer
+  - digital_forensics_analyst
+  - incident_commander
+  - incident_responder
+  - malware_analyst
+  - network_detection_engineer
+  - network_security_engineer
+  - soc_analyst
+  - threat_hunter
+  - threat_intel_analyst
+  - vulnerability_manager
   '@acc/devops-roles':
   - data_engineer
   - devops_engineer

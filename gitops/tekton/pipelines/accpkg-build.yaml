@@ -1,16 +1,32 @@
-# Konflux / Tekton pipeline template — Stage 1.3.
+# accpkg-build — the RHTAP / Advanced Developer Suite lane for one ACC package
+# (proposal 066 step 7).
 #
-# Strings the full ".accpkg" publish chain:
-#   clone → build → Tekton-Chains attest → cosign sign → upload
+#   clone → build → evals → sign + attest + push (OCI) → policy gate
+#         → [agentbom]  → [catalog]  → [conforma]
 #
-# Operators copy this into their own Konflux workspace and adjust:
-#   - the ``source`` workspace path
-#   - the ``catalog-url`` (acc1 internal hub or production hub)
-#   - the OIDC issuer if substituting Trusted Artifact Signer for air-gap
+# * The package goes to an OCI registry (Quay) as an
+#   application/vnd.acc.pkg.v1+tar artifact; its signature and the signed eval
+#   and smoke attestations are referrers of that digest (acc-pkg push).
+# * The pipeline-level result PKG-ARTIFACT_OUTPUTS ({uri, digest,
+#   isBuildArtifact}) is the Tekton Chains type hint: Chains signs SLSA
+#   provenance for that digest.  Chains must be configured with
+#       artifacts.pipelinerun.format: slsa/v2alpha4
+#       artifacts.pipelinerun.storage: oci
+#   (TektonConfig spec.chain), or the hint is ignored.
+# * The gate runs the PRODUCTION policy over what was pushed, with the Rego
+#   engine (Conforma `ec` when the image has it, else opa): no signed evidence
+#   about this digest, no catalog entry.
+# * Signing is keyless.  The OIDC token is a projected ServiceAccount token
+#   (audience "sigstore").  With Red Hat Trusted Artifact Signer, set
+#   fulcio-url / rekor-url / tuf-mirror (and oidc-issuer to the cluster's
+#   issuer); empty = public Sigstore.
 #
-# Tekton Chains is configured at the cluster level to emit in-toto
-# attestations to the build artefacts; this pipeline picks them up
-# and feeds them to the publish step alongside the cosign signature.
+# STATUS: written against Tekton v1 / OpenShift Pipelines 1.21 and the
+# Chains docs, NOT yet run on a cluster (066 §8 Q1).  The first PipelineRun is
+# the verification (066 G4): `cosign verify-attestation --type slsaprovenance1`
+# and the ACC predicate types on the Quay digest.
+#
+# The `acc-image` must contain acc-pkg, cosign, oras and opa (or ec).
 
 apiVersion: tekton.dev/v1
 kind: Pipeline
@@ -21,133 +37,332 @@ metadata:
     app.kubernetes.io/component: build-and-publish
 spec:
   description: >
-    Build a .accpkg from a role source tree, sign it via OIDC
-    keyless cosign, and upload to the configured catalog endpoint.
+    Build an ACC package, run its evals, sign it and its evidence keylessly,
+    push it to an OCI registry with the evidence as referrers, and refuse to
+    list it unless the production policy accepts what was pushed.
   params:
     - name: source-url
       type: string
-      description: Git URL of the role source repository
+      description: Git URL of the package source repository
     - name: source-revision
       type: string
-      description: Git ref (branch / tag / sha)
       default: main
-    - name: role-name
+    - name: pack-path
       type: string
-      description: Role to build (e.g. coding_agent)
+      description: Package source tree (holds accpkg.yaml), relative to the repo root
+    - name: pkg-name
+      type: string
+      description: File stem for the built package, e.g. finance-roles-0.1.2
+    - name: output-repo
+      type: string
+      description: OCI repository without tag, e.g. quay.io/acc/finance-roles
     - name: pkg-version
       type: string
-      description: Package version to stamp (e.g. 1.2.0)
-    - name: catalog-url
+      description: Tag to push, e.g. 0.1.2
+    - name: acc-image
       type: string
-      description: Catalog upload endpoint base URL
+      description: Image with acc-pkg, cosign, oras and opa (or ec)
+    - name: eval-script
+      type: string
+      description: >
+        Shell run with PKG (the .accpkg) and OUT (a directory).  It must write
+        $OUT/eval-pass.json ({"verdicts": {model: "pass"|...}}) and
+        $OUT/cat-abc-smoke.json ({"result": ...}).  The pipeline does not
+        invent verdicts.
     - name: oidc-issuer
       type: string
       default: "https://oauth2.sigstore.dev/auth"
+    - name: certificate-identity-regexp
+      type: string
+      description: Signer identity the gate accepts (this pipeline's ServiceAccount)
+    - name: fulcio-url
+      type: string
+      default: ""
+    - name: rekor-url
+      type: string
+      default: ""
+    - name: tuf-mirror
+      type: string
+      default: ""
+      description: RHTAS TUF mirror; `cosign initialize` reads <mirror>/root.json
+    - name: policy-path
+      type: string
+      default: policy/enterprise-contract.prod.yaml
+      description: Policy parameters, relative to the repo root
+    - name: bom-path
+      type: string
+      default: ""
+      description: Optional AgentBOM to sign and export (relative to the repo root)
+    - name: catalog-url
+      type: string
+      default: ""
+      description: Optional catalog upload endpoint; empty = do not list
+    - name: conforma-policy
+      type: string
+      default: ""
+      description: Optional Conforma policy for `ec validate image` (checks Chains provenance)
   workspaces:
     - name: source
-      description: Cloned source tree
     - name: dist
-      description: Build output dir for the .accpkg + signature + cert
+  results:
+    - name: PKG-ARTIFACT_OUTPUTS
+      type: object
+      properties:
+        uri: {type: string}
+        digest: {type: string}
+        isBuildArtifact: {type: string}
+      value: "$(tasks.sign-push.results.PKG-ARTIFACT_OUTPUTS[*])"
+    - name: pkg-ref
+      value: "$(tasks.sign-push.results.pkg-ref)"
+
   tasks:
     # Clone -------------------------------------------------------------
     - name: clone
       taskRef:
-        name: git-clone
+        resolver: cluster
+        params:
+          - {name: kind, value: task}
+          - {name: name, value: git-clone}
+          - {name: namespace, value: openshift-pipelines}
       workspaces:
-        - name: output
-          workspace: source
+        - {name: output, workspace: source}
       params:
-        - name: url
-          value: "$(params.source-url)"
-        - name: revision
-          value: "$(params.source-revision)"
+        - {name: URL, value: "$(params.source-url)"}
+        - {name: REVISION, value: "$(params.source-revision)"}
 
     # Build -------------------------------------------------------------
     - name: build
       runAfter: [clone]
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: dist, workspace: dist}
       taskSpec:
-        params:
-          - name: role-name
-          - name: pkg-version
         workspaces:
           - name: source
           - name: dist
         steps:
-          - name: build-pilot-pkg
-            image: registry.access.redhat.com/ubi9/python-312:latest
+          - name: build
+            image: "$(params.acc-image)"
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
               cd "$(workspaces.source.path)"
-              pip install --user msgpack pydantic "ruamel.yaml" pyyaml
-              python tools/build_pilot_pkg.py "$(params.role-name)" \
-                --version "$(params.pkg-version)" \
-                --output "$(workspaces.dist.path)/$(params.role-name)-$(params.pkg-version).accpkg"
-      workspaces:
-        - name: source
-          workspace: source
-        - name: dist
-          workspace: dist
-      params:
-        - name: role-name
-          value: "$(params.role-name)"
-        - name: pkg-version
-          value: "$(params.pkg-version)"
+              acc-pkg validate "$(params.pack-path)"
+              acc-pkg build "$(params.pack-path)" \
+                -o "$(workspaces.dist.path)/$(params.pkg-name).accpkg"
 
-    # Tekton Chains attestations are emitted automatically by the
-    # cluster's Chains controller observing the build TaskRun.  The
-    # attestation lands in the OCI registry alongside the artefact;
-    # the publish step fetches it for upload to the catalog.
-
-    # Sign + upload via acc-pkg publish ---------------------------------
-    - name: publish
+    # Evals -------------------------------------------------------------
+    - name: evals
       runAfter: [build]
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: dist, workspace: dist}
       taskSpec:
-        params:
-          - name: role-name
-          - name: pkg-version
-          - name: catalog-url
-          - name: oidc-issuer
         workspaces:
+          - name: source
           - name: dist
         steps:
-          - name: sign-and-publish
-            image: registry.access.redhat.com/ubi9/python-312:latest
+          - name: evals
+            image: "$(params.acc-image)"
             env:
-              # The pipeline runs in a Tekton Chains-enabled cluster
-              # where SIGSTORE_ID_TOKEN can be derived from the
-              # workload-identity ServiceAccount.  The init-container
-              # below mints it; alternatively, set
-              # SIGSTORE_ID_TOKEN_FILE / SIGSTORE_ID_TOKEN as a
-              # workspace-bound secret.
-              - name: ACC_COSIGN_BIN
-                value: /usr/local/bin/cosign
+              - {name: PKG, value: "$(workspaces.dist.path)/$(params.pkg-name).accpkg"}
+              - {name: OUT, value: "$(workspaces.dist.path)/evidence"}
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              pip install --user msgpack pydantic "ruamel.yaml" pyyaml
-              ACC_PKG="$(workspaces.dist.path)/$(params.role-name)-$(params.pkg-version).accpkg"
-              python -m acc.pkg.cli --json publish "$ACC_PKG" \
-                --catalog-url "$(params.catalog-url)" \
-                --issuer "$(params.oidc-issuer)" \
-              | tee "$(workspaces.dist.path)/publish-result.json"
-      workspaces:
-        - name: dist
-          workspace: dist
-      params:
-        - name: role-name
-          value: "$(params.role-name)"
-        - name: pkg-version
-          value: "$(params.pkg-version)"
-        - name: catalog-url
-          value: "$(params.catalog-url)"
-        - name: oidc-issuer
-          value: "$(params.oidc-issuer)"
+              mkdir -p "$OUT"
+              cd "$(workspaces.source.path)"
+              $(params.eval-script)
+              for f in eval-pass.json cat-abc-smoke.json; do
+                test -s "$OUT/$f" || { echo "eval-script did not write $OUT/$f" >&2; exit 1; }
+              done
 
-  results:
-    - name: tarball-url
-      value: "$(tasks.publish.results.tarball-url)"
-    - name: signature-url
-      value: "$(tasks.publish.results.signature-url)"
-    - name: rekor-log-index
-      value: "$(tasks.publish.results.rekor-log-index)"
+    # Sign, attest, push ------------------------------------------------
+    - name: sign-push
+      runAfter: [evals]
+      workspaces:
+        - {name: dist, workspace: dist}
+      taskSpec:
+        workspaces:
+          - name: dist
+        results:
+          - name: PKG-ARTIFACT_OUTPUTS
+            type: object
+            properties:
+              uri: {type: string}
+              digest: {type: string}
+              isBuildArtifact: {type: string}
+          - name: pkg-ref
+        volumes:
+          - name: oidc
+            projected:
+              sources:
+                - serviceAccountToken: {path: oidc-token, audience: sigstore, expirationSeconds: 600}
+        stepTemplate:
+          env: &sigstore-env
+            - {name: SIGSTORE_OIDC_ISSUER, value: "$(params.oidc-issuer)"}
+            - {name: COSIGN_FULCIO_URL, value: "$(params.fulcio-url)"}
+            - {name: COSIGN_REKOR_URL, value: "$(params.rekor-url)"}
+            - {name: TUF_MIRROR, value: "$(params.tuf-mirror)"}
+            - {name: COSIGN_YES, value: "true"}
+        steps:
+          - name: sign-attest-push
+            image: "$(params.acc-image)"
+            volumeMounts:
+              - {name: oidc, mountPath: /var/run/sigstore/cosign}
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              # Empty endpoint vars would override cosign's defaults with "".
+              [ -n "$COSIGN_FULCIO_URL" ] || unset COSIGN_FULCIO_URL
+              [ -n "$COSIGN_REKOR_URL" ] || unset COSIGN_REKOR_URL
+              if [ -n "$TUF_MIRROR" ]; then
+                cosign initialize --mirror "$TUF_MIRROR" --root "$TUF_MIRROR/root.json"
+              fi
+              export SIGSTORE_ID_TOKEN="$(cat /var/run/sigstore/cosign/oidc-token)"
+              DIST="$(workspaces.dist.path)"
+              PKG="$DIST/$(params.pkg-name).accpkg"
+
+              cosign sign-blob --identity-token "$SIGSTORE_ID_TOKEN" \
+                --oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+                --output-signature "$PKG.sig" --bundle "$PKG.bundle" "$PKG"
+              acc-pkg attest "$PKG" --type eval_pass \
+                --predicate "$DIST/evidence/eval-pass.json" --issuer "$SIGSTORE_OIDC_ISSUER"
+              acc-pkg attest "$PKG" --type cat_abc_smoke \
+                --predicate "$DIST/evidence/cat-abc-smoke.json" --issuer "$SIGSTORE_OIDC_ISSUER"
+
+              acc-pkg --json push "$PKG" "oci://$(params.output-repo):$(params.pkg-version)" \
+                > "$DIST/push.json"
+              python3 - "$DIST/push.json" "$(results.PKG-ARTIFACT_OUTPUTS.path)" \
+                "$(results.pkg-ref.path)" <<'PY'
+              import json, sys
+              push = json.load(open(sys.argv[1]))
+              json.dump({"uri": push["uri"], "digest": push["digest"], "isBuildArtifact": "true"},
+                        open(sys.argv[2], "w"))
+              open(sys.argv[3], "w").write(push["ref"])
+              PY
+
+    # Policy gate: the production policy over what was pushed -----------
+    - name: gate
+      runAfter: [sign-push]
+      params:
+        - {name: pkg-ref, value: "$(tasks.sign-push.results.pkg-ref)"}
+      workspaces:
+        - {name: source, workspace: source}
+      taskSpec:
+        params:
+          - name: pkg-ref
+        workspaces:
+          - name: source
+        stepTemplate:
+          env: *sigstore-env
+        steps:
+          - name: verify
+            image: "$(params.acc-image)"
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              [ -n "$COSIGN_REKOR_URL" ] || unset COSIGN_REKOR_URL
+              [ -n "$COSIGN_FULCIO_URL" ] || unset COSIGN_FULCIO_URL
+              if [ -n "$TUF_MIRROR" ]; then
+                cosign initialize --mirror "$TUF_MIRROR" --root "$TUF_MIRROR/root.json"
+              fi
+              acc-pkg verify "$(params.pkg-ref)" \
+                --issuer "$SIGSTORE_OIDC_ISSUER" \
+                --subject "$(params.certificate-identity-regexp)" \
+                --ec-policy "$(workspaces.source.path)/$(params.policy-path)" \
+                --ec-engine rego
+
+    # Optional: sign the AgentBOM and export it as CycloneDX ------------
+    - name: agentbom
+      runAfter: [gate]
+      when:
+        - {input: "$(params.bom-path)", operator: notin, values: [""]}
+      workspaces:
+        - {name: source, workspace: source}
+        - {name: dist, workspace: dist}
+      taskSpec:
+        workspaces:
+          - name: source
+          - name: dist
+        volumes:
+          - name: oidc
+            projected:
+              sources:
+                - serviceAccountToken: {path: oidc-token, audience: sigstore, expirationSeconds: 600}
+        stepTemplate:
+          env: *sigstore-env
+        steps:
+          - name: sign-export
+            image: "$(params.acc-image)"
+            volumeMounts:
+              - {name: oidc, mountPath: /var/run/sigstore/cosign}
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              [ -n "$COSIGN_FULCIO_URL" ] || unset COSIGN_FULCIO_URL
+              [ -n "$COSIGN_REKOR_URL" ] || unset COSIGN_REKOR_URL
+              if [ -n "$TUF_MIRROR" ]; then
+                cosign initialize --mirror "$TUF_MIRROR" --root "$TUF_MIRROR/root.json"
+              fi
+              export SIGSTORE_ID_TOKEN="$(cat /var/run/sigstore/cosign/oidc-token)"
+              BOM="$(workspaces.dist.path)/agentbom.yaml"
+              cp "$(workspaces.source.path)/$(params.bom-path)" "$BOM"
+              acc-pkg bom sign "$BOM" --issuer "$SIGSTORE_OIDC_ISSUER"
+              acc-pkg bom export "$BOM" -o "$(workspaces.dist.path)/agentbom.cdx.json"
+
+    # Optional: list the package in an ACC catalog ----------------------
+    - name: catalog
+      runAfter: [gate]
+      when:
+        - {input: "$(params.catalog-url)", operator: notin, values: [""]}
+      params:
+        - {name: pkg-ref, value: "$(tasks.sign-push.results.pkg-ref)"}
+      workspaces:
+        - {name: dist, workspace: dist}
+      taskSpec:
+        params:
+          - name: pkg-ref
+        workspaces:
+          - name: dist
+        steps:
+          - name: upload
+            image: "$(params.acc-image)"
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              PKG="$(workspaces.dist.path)/$(params.pkg-name).accpkg"
+              for f in "$PKG" "$PKG.sig" "$PKG.bundle"; do
+                curl -fsS -T "$f" "$(params.catalog-url)/upload/$(basename "$f")"
+              done
+              # The catalog lists oci_ref; installs pull from the registry and
+              # still check the tarball against tarball_sha256.
+              echo "$(params.pkg-ref)" > "$PKG.oci"
+              curl -fsS -T "$PKG.oci" "$(params.catalog-url)/upload/$(basename "$PKG").oci"
+
+    # Optional: Conforma over the Chains provenance ---------------------
+    - name: conforma
+      runAfter: [gate]
+      when:
+        - {input: "$(params.conforma-policy)", operator: notin, values: [""]}
+      params:
+        - {name: pkg-digest, value: "$(tasks.sign-push.results.PKG-ARTIFACT_OUTPUTS.digest)"}
+      taskSpec:
+        params:
+          - name: pkg-digest
+        stepTemplate:
+          env: *sigstore-env
+        steps:
+          - name: ec-validate
+            image: "$(params.acc-image)"
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              ARGS=()
+              [ -n "$COSIGN_REKOR_URL" ] && ARGS+=(--rekor-url "$COSIGN_REKOR_URL")
+              ec validate image \
+                --image "$(params.output-repo)@$(params.pkg-digest)" \
+                --policy "$(params.conforma-policy)" \
+                --certificate-oidc-issuer "$(params.oidc-issuer)" \
+                --certificate-identity-regexp "$(params.certificate-identity-regexp)" \
+                "${ARGS[@]}" --output text

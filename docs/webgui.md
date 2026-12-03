@@ -71,6 +71,12 @@ parameter (browsers cannot set headers on a WebSocket).
 | `ACC_WEBGUI_OPERATOR_USERS` | — | comma-separated operator-role users (oauth-proxy / oidc / mtls / htpasswd) |
 | `ACC_WEBGUI_OIDC_ISSUER` | — | OIDC issuer URL |
 | `ACC_WEBGUI_HTPASSWD_PATH` | — | htpasswd mode: path to a bcrypt htpasswd file |
+| `ACC_WEBGUI_MOBILE` | _(off)_ | `1` mounts the mobile API at `/api/m` (the acc-mobile app): `instance`, `sessions`, `sessions/{id}`; operators also `POST sessions` (new conversation) and `POST sessions/{id}/turn`, which answer 202 with a task handle polled at `tasks/{id}`. `GET events?after=<cursor>&wait=<s>` (≤30 s) long-polls the caller's `task.progress` / `task.done` events; `reset: true` means events were dropped and the client should refetch. `GET decisions` lists the oversight rows raised on the caller's own work (the heartbeat's `requester`) and those whose latest delegation names the caller or their tier, each with `relation` (`mine` / `delegated`) and `delegated_to` / `delegated_by`; operators `POST decisions/{id}` to approve, reject or answer one, published exactly as `/api/oversight` does, or to hand it on (`decision: DELEGATE`, `delegate_to`: a person or a tier, `reason` as the note; the row stays pending). The stream also carries `decision.raised` / `decision.delegated` / `decision.settled` to everyone a row is for; a row handed to a tier reaches the phones registered by people at it. `POST/GET/DELETE devices` registers the caller's phones for push; the token is never echoed back. `POST token` pairs a registered phone with a key it holds (a `DPoP` proof, RFC 9449) and returns a one-hour token only that key can use (`Authorization: DPoP <token>` plus a proof on every call), refreshable for 30 days from the sign-in; removing the device ends it. A paired phone approving a HIGH, CRITICAL or UNACCEPTABLE row also sends `ACC-Step-Up`, a signature over the decision from a biometric-gated key registered at pairing. A caller sees and writes only the sessions whose owner is `webgui:<user>`, and polls only their own handles; anything else answers 404 |
+| `ACC_WEBGUI_MOBILE_DEVICES` | `~/.acc/mobile-devices.json` | the registered phones (mode 0600; kept across restarts) |
+| `ACC_WEBGUI_MOBILE_SECRET` | _(ephemeral)_ | signs paired phones' tokens. Unset, one is generated at start and every phone pairs again after a restart; set it for continuity and for several replicas |
+| `ACC_WEBGUI_PUSH_URL` | _(off)_ | the push gateway (the acc-connect relay's push proxy). Each notice is `{platform, token, kind, count, instance}`, with no content; 410 removes the device. Unset means push is off |
+| `ACC_WEBGUI_PUSH_TOKEN` | — | bearer token for the push gateway; read from the environment, never stored |
+| `ACC_WEBGUI_MOBILE_INSTANCE` | — | the instance label a notice names, so a phone with several instances opens the right one |
 | `ACC_WEBGUI_SESSION_SECRET` | random | htpasswd mode: HS256 session-token signing key |
 | `ACC_WEBGUI_SESSION_TTL` | `43200` | htpasswd mode: session lifetime, seconds (12h) |
 | `ACC_WEBGUI_MTLS_HEADER` | `x-client-cert-subject` | mtls mode: header carrying the verified client identity |
@@ -82,6 +88,8 @@ parameter (browsers cannot set headers on a WebSocket).
 | `ACC_COMPLIANCE_REPORTS_ROOT` | — | where gap-scan reports + rule proposals are written/read (shared with `acc-tui`) |
 | `ACC_MODELS_PATH` | `<repo>/models.yaml` | central model registry (Ecosystem screen "Model registry" card) |
 | `ACC_GOLDEN_PROMPTS_ROOT` | — | golden-prompt suite root (Diagnostics screen) |
+| `ACC_WEBGUI_BRANDING_CONFIGMAP` | set by the operator | cluster (OpenShift): the ConfigMap in the pod's namespace that keeps the shared corporate logo (key `logo`) — the ACC operator creates `<corpus>-webgui-branding`, grants the UI ServiceAccount `get` and `patch` on it alone, and sets this |
+| `ACC_WEBGUI_BRANDING_DIR` | — | standalone: a directory mounted read-write into the web GUI that keeps the shared logo (file `logo`) |
 
 The governance / frameworks / proposals / reports paths are the **same
 ones `acc-tui` uses** — point both UIs at the same volumes (the
@@ -218,6 +226,34 @@ The screens that gained TUI-parity surfaces in the latest cycle:
 
 Read endpoints require the **viewer** role; gap-scan and proposal
 decisions require **operator**.
+
+### Look and branding
+
+The default look is the Summit Connect deck's: a dark grid canvas with a
+brand glow, panels with a lit top edge, Red Hat red. **Settings →
+Appearance** changes it:
+
+- **Colour palette** — Summit red (default), Prism blue, Violet, Teal,
+  Amber, or a custom palette of three colours (brand, light, dark).
+- **Light or dark** — dark (default), light, or follow the system.
+- **Corporate logo** — PNG, JPEG, SVG or WebP up to 512 KB, shown in the
+  masthead beside "ACC".
+
+The colours and light / dark are each person's own choice, kept in the
+browser's localStorage (`acc.webgui.branding`); nothing about them is sent to
+the server.
+
+The logo belongs to the deployment. On OpenShift the ACC operator sets up
+everything for a corpus with a WebGUI — the `<corpus>-webgui-branding`
+ConfigMap, `get` and `patch` on it for the UI ServiceAccount, and
+`ACC_WEBGUI_BRANDING_CONFIGMAP` on the webgui container — so there is nothing
+to configure: an operator uploads, replaces or removes the logo under
+Settings → Appearance (`PUT` / `DELETE /api/branding/logo`) and every session
+shows it (`GET /api/branding`); a viewer sees it and the reason they cannot
+change it. A reconcile never resets an uploaded logo. On a standalone host
+`ACC_WEBGUI_BRANDING_DIR` does the same with a file. With neither — or an
+operator that predates this — the page says why and the logo stays in each
+browser like the colours. The stylesheet is `webgui/src/theme/theme.css`.
 
 ## Building from source
 

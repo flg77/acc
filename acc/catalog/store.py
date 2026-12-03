@@ -53,6 +53,10 @@ _ACCPKG_SUFFIX = ".accpkg"
 _SIG_SUFFIX = ".accpkg.sig"
 _PEM_SUFFIX = ".accpkg.pem"
 _BUNDLE_SUFFIX = ".accpkg.bundle"
+# The OCI reference the package was pushed to (066 step 5): one line,
+# ``oci://<repo>@sha256:<digest>``.  Listed as ``oci_ref`` in the index; the
+# client still checks the pulled tarball against ``tarball_sha256``.
+_OCI_SUFFIX = ".accpkg.oci"
 
 
 # ---------------------------------------------------------------------------
@@ -115,17 +119,18 @@ def _safe_artefact_name(filename: str) -> str:
         or filename.endswith(_SIG_SUFFIX)
         or filename.endswith(_PEM_SUFFIX)
         or filename.endswith(_BUNDLE_SUFFIX)
+        or filename.endswith(_OCI_SUFFIX)
     ):
         raise RejectedUpload(
             f"unsupported artefact {filename!r} — expected "
-            f"*.accpkg, *.accpkg.sig or *.accpkg.pem"
+            f"*.accpkg, *.accpkg.sig, *.accpkg.pem, *.accpkg.bundle or *.accpkg.oci"
         )
     return filename
 
 
 def _base_accpkg(filename: str) -> str:
     """Map any artefact filename to its ``.accpkg`` base name."""
-    for suffix in (".sig", ".pem", ".bundle"):
+    for suffix in (".sig", ".pem", ".bundle", ".oci"):
         if filename.endswith(_ACCPKG_SUFFIX + suffix):
             return filename[: -len(suffix)]
     return filename
@@ -207,6 +212,8 @@ class CatalogStore:
         a verifiable (.accpkg + .sig) pair is present, if cosign rejects it.
         """
         safe = _safe_artefact_name(filename)
+        if safe.endswith(_OCI_SUFFIX):
+            data = _check_oci_ref(data)
         (self.staging_dir / safe).write_bytes(data)
         base = _base_accpkg(safe)
 
@@ -214,6 +221,7 @@ class CatalogStore:
         # next to the served tarball and we're done.
         if (
             safe.endswith(_PEM_SUFFIX) or safe.endswith(_BUNDLE_SUFFIX)
+            or safe.endswith(_OCI_SUFFIX)
         ) and not (self.staging_dir / base).exists():
             attached = self._attach_late_artefact(base, safe)
             return {"staged": safe, "promoted": False, "attached": attached}
@@ -255,7 +263,8 @@ class CatalogStore:
             )
             return None
 
-        staged = [p for p in (acc, sig, pem, bundle) if p.is_file()]
+        oci = self.staging_dir / (base + ".oci")
+        staged = [p for p in (acc, sig, pem, bundle, oci) if p.is_file()]
 
         # Read the manifest BEFORE verifying so a corrupt tarball is reported
         # as a rejected upload rather than a stack trace.
@@ -394,6 +403,7 @@ class CatalogStore:
             return None
         sig = accpkg.with_suffix(".accpkg.sig")
         bundle = accpkg.with_suffix(".accpkg.bundle")
+        oci = accpkg.with_suffix(_OCI_SUFFIX)
         return {
             "name": name,
             "version": version,
@@ -407,7 +417,24 @@ class CatalogStore:
             "bundle_url": (
                 f"/packages/{scope}/{bundle.name}" if bundle.is_file() else ""
             ),
+            "oci_ref": (
+                oci.read_text(encoding="utf-8").strip() if oci.is_file() else ""
+            ),
         }
+
+
+def _check_oci_ref(data: bytes) -> bytes:
+    """A ``.accpkg.oci`` upload must be one registry reference pinned by digest."""
+    from acc.pkg.oci import OciError, OciRef  # noqa: PLC0415
+
+    text = data.decode("utf-8", errors="replace").strip()
+    try:
+        ref = OciRef.parse(text)
+    except OciError as exc:
+        raise RejectedUpload(f"bad .accpkg.oci: {exc}") from exc
+    if ref.layout or not ref.pinned:
+        raise RejectedUpload("bad .accpkg.oci: want oci://<repo>@sha256:<digest>")
+    return (str(ref) + "\n").encode("utf-8")
 
 
 def _safe_segment(segment: str) -> str:

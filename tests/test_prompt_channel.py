@@ -243,3 +243,82 @@ def test_payload_to_response_parses_p2_fields():
     assert bare.input_tokens == 0
     assert bare.compliance_health_score == -1.0
     assert bare.eval_verdict == ""
+
+
+# ---------------------------------------------------------------------------
+# EV-02 -- an explicit operating mode, and the per-task event listener
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_send_omits_the_default_auto_mode():
+    """The surfaces pass "AUTO" for both "picked AUTO" and "picked nothing",
+    so an unmarked AUTO still means "the role's default": the payload carries
+    no mode.  Unchanged behaviour, pinned."""
+    obs = _StubObserver()
+    channel = TUIPromptChannel(obs, collective_id="sol-01")
+    await channel.send("hi", target_role="assistant")
+    await channel.send("hi", target_role="assistant", operating_mode="AUTO")
+    assert all("operating_mode" not in payload for _, payload in obs.published)
+
+
+@pytest.mark.asyncio
+async def test_send_passes_an_explicit_auto_mode():
+    """A caller that must override a role default with AUTO can say so."""
+    obs = _StubObserver()
+    channel = TUIPromptChannel(obs, collective_id="sol-01")
+    await channel.send(
+        "hi", target_role="assistant", operating_mode="AUTO", explicit_mode=True,
+    )
+    assert obs.published[0][1]["operating_mode"] == "AUTO"
+
+
+@pytest.mark.asyncio
+async def test_send_passes_a_non_default_mode_as_before():
+    obs = _StubObserver()
+    channel = TUIPromptChannel(obs, collective_id="sol-01")
+    await channel.send("hi", target_role="assistant", operating_mode="PLAN")
+    assert obs.published[0][1]["operating_mode"] == "PLAN"
+
+
+class _EventObserver(_StubObserver):
+    def __init__(self) -> None:
+        super().__init__()
+        self.event_listeners: dict[str, object] = {}
+
+    def register_task_event_listener(self, task_id, callback) -> None:
+        self.event_listeners[task_id] = callback
+
+    def unregister_task_event_listener(self, task_id) -> None:
+        self.event_listeners.pop(task_id, None)
+
+
+@pytest.mark.asyncio
+async def test_send_registers_the_event_listener_before_publishing():
+    """A settler must not miss an event that arrives right after the publish."""
+    registered_at_publish: list[bool] = []
+
+    class _Obs(_EventObserver):
+        async def publish(self, subject, payload):
+            registered_at_publish.append(payload["task_id"] in self.event_listeners)
+            await super().publish(subject, payload)
+
+    obs = _Obs()
+    channel = TUIPromptChannel(obs, collective_id="sol-01")
+    seen: list[dict] = []
+    task_id = await channel.send("hi", target_role="assistant", on_event=seen.append)
+    assert registered_at_publish == [True]
+    obs.event_listeners[task_id]({"task_id": task_id})
+    assert seen == [{"task_id": task_id}]
+    await channel.close()
+    assert obs.event_listeners == {}
+
+
+@pytest.mark.asyncio
+async def test_send_without_on_event_never_touches_the_event_registry():
+    """The TUI and the Web GUI pass no ``on_event``; an observer without the
+    registry (every stub written before EV-02) keeps working."""
+    obs = _StubObserver()
+    channel = TUIPromptChannel(obs, collective_id="sol-01")
+    await channel.send("hi", target_role="assistant")
+    await channel.close()

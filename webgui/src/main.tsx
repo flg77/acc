@@ -6,17 +6,15 @@ import "@patternfly/react-core/dist/styles/base.css";
 // the card is the spec, nothing is drawn twice.
 import "../design-system/acc.css";
 import "./styles.css";
+// The ACC look (palette, panels, canvas) — after the rest, so it wins.
+import "./theme/theme.css";
 import App from "./App";
-
-// PatternFly themes by a class on <html>; follow the OS setting, live.
-const dark = window.matchMedia("(prefers-color-scheme: dark)");
-const applyTheme = () =>
-  document.documentElement.classList.toggle("pf-v6-theme-dark", dark.matches);
-applyTheme();
-dark.addEventListener("change", applyTheme);
+import { BrandingProvider } from "./theme/branding";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <BrandingProvider>
+      <App />
+    </BrandingProvider>
   </React.StrictMode>,
 );

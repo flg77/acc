@@ -80,6 +80,13 @@ class TUIPromptChannel:
         # operator-facing screen never awaited (e.g. screen unmount
         # mid-flight).
         self._inflight: dict[str, asyncio.Future[dict]] = {}
+        # Tasks sent with ``on_event``; close() releases their listeners.
+        self._event_tasks: set[str] = set()
+
+    def _release_event_listener(self, task_id: str) -> None:
+        if task_id in self._event_tasks:
+            self._event_tasks.discard(task_id)
+            self._observer.unregister_task_event_listener(task_id)
 
     # ------------------------------------------------------------------
     # PromptChannel surface
@@ -97,6 +104,8 @@ class TUIPromptChannel:
         session_id: str | None = None,
         end_user: str | None = None,
         attachments: list[str] | None = None,
+        explicit_mode: bool = False,
+        on_event=None,
     ) -> str:
         """Build + publish a TASK_ASSIGN derived from *prompt*.
 
@@ -121,6 +130,16 @@ class TUIPromptChannel:
                 When set, ``supports_streaming()`` returns True and
                 the prompt pane uses this to surface live "agent
                 thinking" lines.  ``None`` disables streaming.
+            explicit_mode: Send *operating_mode* even when it is ``"AUTO"``.
+                The surfaces pass ``"AUTO"`` both for "the operator picked
+                AUTO" and for "nothing was picked", so an unmarked AUTO is
+                omitted and the role's default applies; a caller that must
+                override a role default with AUTO sets this.
+            on_event: Optional callback receiving every ``TASK_COMPLETE``
+                and ``ASSISTANT_PROPOSAL_OUTCOME`` that carries the task's
+                id -- a delegated task completes several times under one
+                id (:mod:`acc.channels.settler`).  Registered before the
+                publish, released by :meth:`close`.
 
         Returns:
             Hex string ``task_id`` for use with :meth:`receive`.
@@ -137,6 +156,9 @@ class TUIPromptChannel:
             self._observer.register_task_progress_listener(
                 task_id, on_progress,
             )
+        if on_event is not None:
+            self._observer.register_task_event_listener(task_id, on_event)
+            self._event_tasks.add(task_id)
 
         payload = {
             "signal_type": SIG_TASK_ASSIGN,
@@ -164,7 +186,7 @@ class TUIPromptChannel:
         # don't bloat every TASK_ASSIGN on the bus.  Unknown values
         # normalise to AUTO on the agent side via
         # ``acc.operating_modes.normalise``.
-        if operating_mode and operating_mode != "AUTO":
+        if operating_mode and (explicit_mode or operating_mode != "AUTO"):
             payload["operating_mode"] = str(operating_mode)
         # PR-U2b — the trusted workspace project (relative to the
         # /workspace mount) the agent should resolve fs_read/fs_write
@@ -199,6 +221,7 @@ class TUIPromptChannel:
             self._observer.unregister_task_listener(task_id)
             self._observer.unregister_task_progress_listener(task_id)
             self._inflight.pop(task_id, None)
+            self._release_event_listener(task_id)
             raise
 
         logger.info(
@@ -261,6 +284,8 @@ class TUIPromptChannel:
             if not future.done():
                 future.cancel()
         self._inflight.clear()
+        for task_id in list(self._event_tasks):
+            self._release_event_listener(task_id)
 
 
 # ---------------------------------------------------------------------------
