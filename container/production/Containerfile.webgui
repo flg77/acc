@@ -62,7 +62,11 @@ WORKDIR /app
 COPY pyproject.toml /app/pyproject.toml
 
 # The acc-webgui dependency surface — the [webgui] extra plus the
-# shared data-layer deps (nats-py/msgpack: NATSObserver; pyyaml/pydantic).
+# shared data-layer deps (nats-py/msgpack: NATSObserver; pyyaml/pydantic)
+# and pyjwt (mobile_auth: the mobile API's tokens; the app imports that
+# module at startup whether or not the mobile API is switched on).
+# This list is hand-written: a module-level import in acc/webgui needs its
+# distribution here (tests/container/unit/test_webgui_image_deps.py).
 RUN pip install --no-cache-dir \
     "fastapi>=0.115,<1.0" \
     "uvicorn[standard]>=0.30,<1.0" \
@@ -73,7 +77,8 @@ RUN pip install --no-cache-dir \
     "msgpack>=1.1,<2.0" \
     "pyyaml>=6.0,<7.0" \
     "pydantic>=2.8,<3.0" \
-    "httpx>=0.27,<1.0"
+    "httpx>=0.27,<1.0" \
+    "pyjwt>=2.8,<3.0"
 
 # Application source + the compiled React assets from Stage 1.
 COPY acc/ /app/acc/
@@ -95,6 +100,12 @@ ENV ACC_NATS_URL=nats://nats:4222 \
 
 EXPOSE 8080
 WORKDIR /app
+
+# Every acc.webgui module must import in THIS image, as the runtime user and
+# from the installed package (-P: not from /app). A dependency the list above
+# misses then fails the build here; 0.31.0 built without PyJWT and the
+# container crash-looped at startup instead.
+RUN python3 -P -c "import importlib, pkgutil, acc.webgui as w; [importlib.import_module(m.name) for m in pkgutil.walk_packages(w.__path__, 'acc.webgui.')]"
 
 # acc-webgui refuses a non-loopback bind unless ACC_WEBGUI_AUTH_MODE is
 # set — so a network deployment MUST configure auth (proposal §4.7).

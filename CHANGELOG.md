@@ -11,6 +11,14 @@ Tracked since proposal 003 (ACC TUI usability hardening,
 
 ## [Unreleased]
 
+## [0.32.1] — 2026-12-03
+
+**Fix: the web GUI image starts.** A patch release so the 0.32 web GUI can run; nothing else changes.
+
+### Fixed
+
+- **The web GUI image starts again.** The 0.31.0 and 0.32.0 `acc-webgui` containers crash-looped at startup with `No module named 'jwt'`. The app imports the mobile API when it is assembled, the mobile API's `mobile_auth` imports PyJWT, and `Containerfile.webgui` installs its own short dependency list, which did not have it. Leaving the mobile API off did not help: the import comes before the switch is read. PyJWT is on the list now. The image build also ends by importing every `acc.webgui` module as the runtime user, so a dependency the list misses fails the build instead of the container, and a unit test checks the list against the package's module-level imports. The agent and TUI images were not affected. Found on lighthouse (2026-11-24) while moving it to the 0.31.0 images built on acc1, whose test gate passed: no step of that build starts an image.
+
 ## [0.32.0] — 2026-12-03
 
 ### Added
